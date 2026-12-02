@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pibase-app-v45';
+const CACHE_NAME = 'pibase-app-v46';
 const scopeUrl = path => new URL(path, self.registration.scope).href;
 
 const APP_SHELL = [
@@ -8,6 +8,7 @@ const APP_SHELL = [
   'events.html',
   'offline.html',
   'manifest.webmanifest',
+  'kiosk.webmanifest',
   'styles.css',
   'firebase-config.js',
   'pibase-util.js',
@@ -137,7 +138,7 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  if (isAppCode || url.pathname.endsWith('/calendar.ics') || url.pathname.endsWith('/manifest.webmanifest')) {
+  if (isAppCode || url.pathname.endsWith('/calendar.ics') || url.pathname.endsWith('/manifest.webmanifest') || url.pathname.endsWith('/kiosk.webmanifest')) {
     event.respondWith(networkFirst(request));
     return;
   }
