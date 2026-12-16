@@ -107,7 +107,7 @@ test('model allowlist: only verified models selectable', async () => {
 
 test('future capabilities are registered, unimplemented, and cannot be enabled', async () => {
   const store = ownerStore({ enabled: true });
-  for (const id of ['boudreaux_ai', 'recruiting_briefing', 'mission_analysis',
+  for (const id of ['recruiting_briefing', 'mission_analysis',
     'statement_drafting', 'regulation_assistance', 'activity_reports', 'voice_workflows']) {
     assert.equal(CAPABILITIES[id].implemented, false, id);
     await assert.rejects(call(store, { action: 'setCapability', capability: id, enabled: true }),
@@ -118,15 +118,45 @@ test('future capabilities are registered, unimplemented, and cannot be enabled',
   }
 });
 
-test('generate validates prompt size and never persists prompt/response', async () => {
-  const store = ownerStore({ enabled: true, limits: { perMinute: 10, perDay: 100, maxPromptChars: 5 } });
-  await assert.rejects(
-    call(store, { action: 'generate', capability: 'connection_test', prompt: 'too long prompt' }),
-    (e) => e.code === 'invalid-argument');
-  const r = await call(store, { action: 'generate', capability: 'connection_test', prompt: 'hi' });
-  assert.equal(r.mock, true);
-  assert.ok(!JSON.stringify(store.state).includes('hi'));
-  assert.ok(!JSON.stringify(store.state).includes(r.text));
+test('free-form generation is disabled, including under connection_test', async () => {
+  const store=ownerStore({enabled:true,capabilities:{boudreaux_ai:true}});
+  for(const capability of ['connection_test','boudreaux_ai']){
+    await assert.rejects(call(store,{action:'generate',capability,prompt:'synthetic private detail'}),
+      e=>e.code==='failed-precondition');
+  }
+  assert.ok(!JSON.stringify(store.state).includes('synthetic private detail'));
+});
+
+test('demo is independently gated, rate-limited, and always mock', async () => {
+  const store=ownerStore({enabled:true,limits:{perMinute:2,perDay:100,maxPromptChars:100}});
+  const req={action:'boudreauxDemo',topic:'plan_week'};
+  await assert.rejects(call(store,req),e=>e.code==='failed-precondition');
+  await call(store,{action:'setCapability',capability:'boudreaux_ai',enabled:true});
+  const now=()=>1700000000000;
+  const result=await call(store,req,ownerAuth,{now,liveEnabled:true});
+  assert.equal(result.mock,true);
+  assert.equal(result.model,'mock');
+  assert.match(result.text,/plan the week/i);
+  assert.ok(!JSON.stringify(store.state).includes(result.text));
+  assert.ok(!JSON.stringify(store.state).includes('plan_week'));
+  await call(store,{action:'boudreauxDemo',topic:'regulations'},ownerAuth,{now});
+  await assert.rejects(call(store,req,ownerAuth,{now}),e=>e.code==='resource-exhausted');
+  await call(store,{action:'setKillSwitch',killSwitch:true});
+  await assert.rejects(call(store,req),e=>e.code==='failed-precondition');
+});
+
+test('demo rejects arbitrary topics, fields and non-owners', async () => {
+  const store=ownerStore({enabled:true,capabilities:{boudreaux_ai:true}});
+  for(const topic of ['synthetic private detail','__proto__','constructor',null,{}]){
+    await assert.rejects(call(store,{action:'boudreauxDemo',topic}),e=>e.code==='invalid-argument');
+  }
+  await assert.rejects(call(store,{action:'boudreauxDemo',topic:'plan_week',applicant:{name:'SYNTHETIC'}}),
+    e=>e.code==='invalid-argument'&&!e.message.includes('applicant'));
+  for(const role of ['assistant','kiosk','reviewer','sync']){
+    await assert.rejects(call(createMemoryStore({access:accessFor(role)}),
+      {action:'boudreauxDemo',topic:'plan_week'},{uid:role+'1',token:{firebase:{sign_in_provider:'password'}}}),
+      e=>e.code==='permission-denied');
+  }
 });
 
 test('provider timeout surfaces as sanitized deadline-exceeded', async () => {
@@ -144,7 +174,7 @@ test('live adapter refuses and has no endpoint (no SSRF surface)', async () => {
 
 test('static checks: no credential material, no applicant access, no logging of content', () => {
   const root = path.join(__dirname, '..');
-  const sources = ['index.js', 'lib/gateway.js', 'lib/store.js']
+  const sources = ['index.js', 'lib/gateway.js', 'lib/store.js', 'lib/boudreaux-demo.js']
     .map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
   // Secret is declared, never assigned a literal value.
   assert.match(sources, /defineSecret\('GENAI_MIL_API_KEY'\)/);

@@ -225,20 +225,43 @@
 </div>
 
 <script type="module">
-  import { db, auth, collection, doc, addDoc, updateDoc, setDoc, getDoc, getDocs, onSnapshot, query, orderBy, where, serverTimestamp, signInWithEmailAndPassword, onAuthStateChanged, signOut, STAGES, STAGE_SHORT, canonicalStage, isArchived, rebuildKioskMirrors, requestMirrorSync, retryFailedMirrors, getMirrorSyncStatus, checkKioskMirrorDrift } from './firebase-config.js';
-  import { escapeHtml, currentFiscalYear, timestampMillis, parseDateOnly, formatTime, isEnlisted, enlistedFileUpdate, enlistedUnfileUpdate, restoreStageFor, containsSensitiveNotePattern, hasLegacySensitiveFields } from './pibase-util.js';
+  import { db, auth, collection, doc, addDoc, updateDoc, setDoc, getDoc, getDocs, onSnapshot, query, orderBy, where, serverTimestamp, signInWithEmailAndPassword, onAuthStateChanged, signOut, STAGES, STAGE_SHORT, canonicalStage, isArchived, needsReview, rebuildKioskMirrors, requestMirrorSync, retryFailedMirrors, getMirrorSyncStatus, checkKioskMirrorDrift } from './firebase-config.js';
+  import { escapeHtml, currentFiscalYear, timestampMillis, parseDateOnly, toDateInput, formatTime, isEnlisted, enlistedFileUpdate, enlistedUnfileUpdate, restoreStageFor, containsSensitiveNotePattern, hasLegacySensitiveFields } from './pibase-util.js';
   const loginScreen=document.getElementById('loginScreen'),listScreen=document.getElementById('listScreen'),detailScreen=document.getElementById('detailScreen'),leadsScreen=document.getElementById('leadsScreen'),sortMode=document.getElementById('sortMode');
   function showScreen(name){loginScreen.classList.toggle('hidden',name!=='login');listScreen.classList.toggle('hidden',name!=='list');detailScreen.classList.toggle('hidden',name!=='detail');leadsScreen.classList.toggle('hidden',name!=='leads');}
-  function publishBoudreaux(){const active=applicantsInFolder('active');window.dispatchEvent(new CustomEvent('pibase:boudreaux-data',{detail:{active:active.length,target:Number(document.getElementById('missionTarget').value)||0,fiscalYear:document.getElementById('missionFiscalYear').value,items:active.filter(a=>a.nextAction&&/^\d{4}-\d{2}-\d{2}$/.test(a.nextActionDate||'')).map(a=>({id:a.id,name:a.name||'Applicant',action:a.nextAction,due:a.nextActionDate,precedence:a.precedence||'normal'})).sort((a,b)=>a.due.localeCompare(b.due)||({high:0,medium:1,normal:2}[a.precedence]??2)-({high:0,medium:1,normal:2}[b.precedence]??2))}}));}
-  window.addEventListener('pibase:boudreaux-navigate',e=>{const d=e.detail||{};if(loginScreen.classList.contains('hidden')){if(d.action==='new'){currentFolder='active';openDetail(null);}else if(d.action==='applicant'&&applicants.some(a=>a.id===d.id&&!isArchived(a))){openDetail(d.id);}else if(d.action==='list'){currentFolder='active';showScreen('list');renderList();}else if(d.action==='leads'){document.getElementById('leadsNavBtn').click();}else if(d.action==='mission'){showScreen('list');currentFolder='active';renderList();document.querySelector('.mission-card')?.scrollIntoView({behavior:'smooth'});}}});
+  // Local-only projection for the existing Boudreaux companion. It is never
+  // passed to the AI gateway. The gateway accepts only fixed demo topic IDs.
+  function publishBoudreaux(){
+    const active=applicantsInFolder('active'), stages={};
+    for(const a of active){const stage=canonicalStage(a.statusStage);const label=STAGES.includes(stage)&&stage!=='Enlisted'?stage:'Other';stages[label]=(stages[label]||0)+1;}
+    const items=active.filter(a=>a.nextAction&&parseDateOnly(a.nextActionDate)&&toDateInput(parseDateOnly(a.nextActionDate))===a.nextActionDate).map(a=>({id:a.id,name:a.name||'Applicant',action:a.nextAction,due:a.nextActionDate,precedence:a.precedence||'normal'}));
+    const m=savedMission?.monthlyMission;
+    window.dispatchEvent(new CustomEvent('pibase:boudreaux-data',{detail:{
+      ready:applicantsReady,active:active.length,items,stages,
+      needsReview:active.filter(needsReview).length,missingDue:active.length-items.length,
+      target:Number(savedMission?.target)||0,fiscalYear:savedMission?.fiscalYear||null,
+      monthly:m?{month:m.month,target:m.target,confirmed:m.confirmed}:null
+    }}));
+  }
+  window.addEventListener('pibase:boudreaux-request-data',publishBoudreaux);
+  window.addEventListener('pibase:boudreaux-navigate',e=>{const d=e.detail||{};if(loginScreen.classList.contains('hidden')){if(d.action==='new'){currentFolder='active';openDetail(null);}else if(d.action==='applicant'&&applicants.some(a=>a.id===d.id&&!isArchived(a))){openDetail(d.id);}else if(d.action==='list'){currentFolder='active';showScreen('list');renderList();}else if(d.action==='leads'){document.getElementById('leadsNavBtn').click();}else if(d.action==='mission'||d.action==='ai-settings'){showScreen('list');currentFolder='active';renderList();const target=d.action==='ai-settings'?document.getElementById('aiIntegrationDetails'):document.querySelector('.mission-card');if(target){if(d.action==='ai-settings')target.open=true;target.scrollIntoView({behavior:'smooth'});}}}});
   document.getElementById('loginBtn').addEventListener('click',async()=>{const email=document.getElementById('loginEmail').value.trim(),pass=document.getElementById('loginPass').value,errEl=document.getElementById('loginError');errEl.textContent='';try{await signInWithEmailAndPassword(auth,email,pass);}catch(e){errEl.textContent='Sign-in failed — check email and password.';}});
   document.getElementById('signOutBtn').addEventListener('click',()=>signOut(auth));
 
+  let applicantsReady=false,savedMission=null;
   let applicants=[],currentFolder='active',unsubscribeApplicants=null,unsubscribeMission=null,mirrorDriftChecked=false;
   let batchSfsMode=false,batchSfsSelected=new Set();
-  onAuthStateChanged(auth,user=>{if(user?.isAnonymous){window.location.replace('./display.html');return;}if(user){showScreen('list');subscribeApplicants();subscribeMission();}else{showScreen('login');if(unsubscribeApplicants)unsubscribeApplicants();if(unsubscribeMission)unsubscribeMission();}});
-  function subscribeApplicants(){const q=query(collection(db,'applicants'),orderBy('updatedAt','desc'));unsubscribeApplicants=onSnapshot(q,snap=>{applicants=snap.docs.map(d=>({id:d.id,...d.data()}));renderList();publishBoudreaux();checkMirrorDriftOnce();});}
-  function subscribeMission(){if(unsubscribeMission)unsubscribeMission();unsubscribeMission=onSnapshot(doc(db,'settings','mission'),snap=>{const data=snap.exists()?snap.data():{};document.getElementById('missionFiscalYear').value=data.fiscalYear||currentFiscalYear();document.getElementById('missionTarget').value=Number.isFinite(Number(data.target))&&Number(data.target)>0?Number(data.target):'';const m=data.monthlyMission||{};document.getElementById('monthlyMissionMonth').value=m.month||localMissionMonth();document.getElementById('monthlyMissionTarget').value=m.target??'';document.getElementById('monthlyMissionConfirmed').value=m.confirmed??'';publishBoudreaux();publishThibideaux(data);},err=>{console.error('Mission settings read failed',err);document.getElementById('missionFiscalYear').value=currentFiscalYear();});}
+  onAuthStateChanged(auth,user=>{
+    if(unsubscribeApplicants)unsubscribeApplicants();if(unsubscribeMission)unsubscribeMission();
+    applicants=[];applicantsReady=false;savedMission=null;publishBoudreaux();renderList();
+    if(user?.isAnonymous){window.location.replace('./display.html');return;}
+    if(user){showScreen('list');subscribeApplicants();subscribeMission();}else showScreen('login');
+  });
+  function subscribeApplicants(){
+    const uid=auth.currentUser?.uid,q=query(collection(db,'applicants'),orderBy('updatedAt','desc'));
+    unsubscribeApplicants=onSnapshot(q,snap=>{if(auth.currentUser?.uid!==uid)return;applicants=snap.docs.map(d=>({id:d.id,...d.data()}));applicantsReady=true;renderList();publishBoudreaux();checkMirrorDriftOnce();},()=>{if(auth.currentUser?.uid===uid){applicantsReady=false;publishBoudreaux();}});
+  }
+  function subscribeMission(){if(unsubscribeMission)unsubscribeMission();const uid=auth.currentUser?.uid;unsubscribeMission=onSnapshot(doc(db,'settings','mission'),snap=>{if(auth.currentUser?.uid!==uid)return;const data=snap.exists()?snap.data():{};savedMission=data;document.getElementById('missionFiscalYear').value=data.fiscalYear||currentFiscalYear();document.getElementById('missionTarget').value=Number.isFinite(Number(data.target))&&Number(data.target)>0?Number(data.target):'';const m=data.monthlyMission||{};document.getElementById('monthlyMissionMonth').value=m.month||localMissionMonth();document.getElementById('monthlyMissionTarget').value=m.target??'';document.getElementById('monthlyMissionConfirmed').value=m.confirmed??'';publishBoudreaux();publishThibideaux(data);},err=>{if(auth.currentUser?.uid!==uid)return;savedMission=null;publishBoudreaux();console.error('Mission settings read failed',err);document.getElementById('missionFiscalYear').value=currentFiscalYear();});}
   document.getElementById('saveMissionBtn').addEventListener('click',async()=>{const status=document.getElementById('missionStatus'),fiscalYear=Math.max(2020,Math.min(2100,Number(document.getElementById('missionFiscalYear').value)||currentFiscalYear())),target=Math.max(0,Math.round(Number(document.getElementById('missionTarget').value)||0));status.textContent='';try{await setDoc(doc(db,'settings','mission'),{fiscalYear,target,updatedAt:serverTimestamp()},{merge:true});status.style.color='';status.textContent='Saved.';publishBoudreaux();setTimeout(()=>status.textContent='',1800);}catch(e){console.error(e);status.style.color='#E08B77';status.textContent='Save failed.';}});
 
   function localMissionMonth(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
@@ -462,6 +485,7 @@
   }
 </script>
 <script defer src="./stripes-for-skills.js"></script>
+<script defer src="./boudreaux-core.js"></script>
 <script defer src="./boudreaux-mobile.js"></script>
 <script defer src="./thibideaux-mobile.js"></script>
 <script type="module" src="./kiosk-control.js"></script>

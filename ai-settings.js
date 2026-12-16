@@ -16,6 +16,17 @@ import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/
 
 const gateway = httpsCallable(getFunctions(app, 'us-central1'), 'aiGateway');
 
+function publishOwner(status) {
+  const capability = status?.capabilities?.boudreaux_ai;
+  const value = Object.freeze({
+    verified: !!status,
+    demoAvailable: capability?.implemented === true,
+    demoEnabled: !!(status?.enabled && !status?.killSwitch && capability?.enabled),
+  });
+  window.__PIBASE_BOUDREAUX_STATUS__ = value;
+  window.dispatchEvent(new CustomEvent('pibase:ai-owner', { detail: value }));
+}
+
 async function call(data) {
   const result = await gateway(data);
   return result.data;
@@ -74,6 +85,13 @@ function render(body, status, message) {
   const kill = el('button', 'btn btn-secondary', status.killSwitch ? 'Release kill switch' : 'Emergency stop');
   kill.type = 'button';
   kill.addEventListener('click', () => act(body, { action: 'setKillSwitch', killSwitch: !status.killSwitch }));
+  const demo = status.capabilities?.boudreaux_ai;
+  if (demo?.implemented === true) {
+    const demoToggle = el('button', 'btn btn-secondary', demo.enabled ? 'Disable Boudreaux demo' : 'Enable Boudreaux demo');
+    demoToggle.type = 'button';
+    demoToggle.addEventListener('click', () => act(body, { action: 'setCapability', capability: 'boudreaux_ai', enabled: !demo.enabled }));
+    actions.append(demoToggle);
+  }
   const note = el('div', null, message || '');
   note.style.cssText = 'font-size:.72rem;color:var(--teal);min-height:1em;';
   actions.append(toggle, testBtn, kill, note);
@@ -81,17 +99,23 @@ function render(body, status, message) {
 }
 
 async function act(body, data, successMessage) {
+  const user = auth.currentUser;
+  const buttons = [...body.querySelectorAll('button')];
+  buttons.forEach(button => { button.disabled = true; });
   try {
     const status = await call(data);
+    if (!user || auth.currentUser !== user) return;
+    publishOwner(status);
     render(body, status, successMessage || 'Saved.');
   } catch (err) {
+    if (auth.currentUser !== user) return;
     // Sanitized server message only; no key/prompt/response content exists here.
     const note = body.querySelector('.mission-save div');
     if (note) {
       note.style.color = '#E08B77';
       note.textContent = (err && err.message) || 'AI gateway request failed.';
     }
-  }
+  } finally { buttons.forEach(button => { button.disabled = false; }); }
 }
 
 function init() {
@@ -101,14 +125,18 @@ function init() {
   card.append(details);
   onAuthStateChanged(auth, async (user) => {
     details.classList.add('hidden');
+    body.replaceChildren();
+    publishOwner(null);
     if (!user || user.isAnonymous) return;
     try {
       const status = await call({ action: 'status' });
+      if (auth.currentUser !== user) return;
       render(body, status);
+      publishOwner(status);
       details.classList.remove('hidden');
     } catch {
       // Not the owner, or the gateway is not deployed yet: stay hidden.
-      details.classList.add('hidden');
+      if (auth.currentUser === user) details.classList.add('hidden');
     }
   });
 }
