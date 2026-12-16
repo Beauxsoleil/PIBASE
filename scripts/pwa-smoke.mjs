@@ -23,7 +23,9 @@ for (const icon of manifest.icons) {
 
 for (const page of ['index.html', 'display.html', 'events.html']) {
   const html = await text(page);
-  assert.match(html, /<link rel="manifest" href="\.\/manifest\.webmanifest">/);
+  const expectedManifest = page === 'display.html' ? 'kiosk.webmanifest' : 'manifest.webmanifest';
+  assert.ok(html.includes(`<link rel="manifest" href="./${expectedManifest}">`),
+    `${page} must link ${expectedManifest}`);
   assert.match(html, /<meta name="theme-color" content="#0D1210">/);
   assert.match(html, /<script type="module" src="\.\/pwa-runtime\.js"><\/script>/);
 }

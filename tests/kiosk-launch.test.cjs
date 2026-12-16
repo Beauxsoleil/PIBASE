@@ -15,5 +15,9 @@ test('kiosk and recruiter launch separately', () => {
 });
 test('anonymous kiosk session redirects before recruiter subscriptions', () => {
   const source = read('index.html');
-  assert.match(source, /if\(user\?\.isAnonymous\)\{window\.location\.replace\('\.\/display\.html'\);return;\}if\(user\)\{showScreen\('list'\);subscribeApplicants\(\)/);
+  const handler = source.slice(source.indexOf('onAuthStateChanged(auth,user=>{'));
+  const redirect = handler.indexOf("if(user?.isAnonymous){window.location.replace('./display.html');return;}");
+  assert.ok(redirect >= 0, 'anonymous session must redirect to the kiosk');
+  assert.ok(handler.indexOf('subscribeApplicants();subscribeMission();') > redirect,
+    'recruiter subscriptions must start only after the anonymous redirect check');
 });

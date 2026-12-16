@@ -15,6 +15,7 @@
 //   at all (live requests are hard-disabled; see docs/genai-mil-ai.md).
 // - No fallback to any commercial AI service.
 
+const { getTopic } = require('./boudreaux-demo');
 const PROVIDER_NAME = 'GenAI.mil';
 
 // Only models verified against authoritative provider documentation may be
@@ -25,11 +26,11 @@ const MODEL_ALLOWLIST = Object.freeze(['mock']);
 // Fixed, non-sensitive connection-test message. Never user-supplied.
 const CONNECTION_TEST_MESSAGE = 'PIBASE AI gateway connection test. Reply with OK.';
 
-// Future capabilities. Each must be individually authorized and enabled in
-// config before use; none are implemented in the foundation release.
+// Capabilities are individually gated. Only the fixed test and Boudreaux
+// mock demonstration are implemented; unrestricted generation stays off.
 const CAPABILITIES = Object.freeze({
   connection_test: { implemented: true, description: 'Fixed-message connection test' },
-  boudreaux_ai: { implemented: false, description: 'Boudreaux AI assistant' },
+  boudreaux_ai: { implemented: true, description: 'Boudreaux fixed-topic mock demonstration; no live AI' },
   recruiting_briefing: { implemented: false, description: 'Daily recruiting briefings' },
   mission_analysis: { implemented: false, description: 'Mission progress analysis' },
   statement_drafting: { implemented: false, description: 'Drafting applicant statements (requires separate PII authorization)' },
@@ -185,13 +186,14 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
       setModel: ['action', 'model'],
       setCapability: ['action', 'capability', 'enabled'],
       testConnection: ['action'],
+      boudreauxDemo: ['action', 'topic'],
       generate: ['action', 'capability', 'prompt'],
     };
-    const allowed = allowedFields[data.action];
+    const allowed = Object.prototype.hasOwnProperty.call(allowedFields, data.action) ? allowedFields[data.action] : null;
     if (!allowed) throw new GatewayError('invalid-argument', 'Unknown action.');
     for (const key of Object.keys(data)) {
       if (!allowed.includes(key)) {
-        throw new GatewayError('invalid-argument', `Unexpected field: ${key}`);
+        throw new GatewayError('invalid-argument', 'Unexpected request field.');
       }
     }
 
@@ -203,7 +205,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
       provider: PROVIDER_NAME,
       // The secret value is never read for status and never returned.
       configurationStatus: liveEnabled
-        ? 'live-enabled-by-deployment-parameter'
+        ? 'mock-only-live-parameter-set-no-adapter'
         : 'mock-only-live-disabled',
       connectionStatus: config.lastTestOk === null
         ? 'not-tested'
@@ -256,7 +258,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
       }
 
       case 'setCapability': {
-        if (!CAPABILITIES[data.capability] || typeof data.enabled !== 'boolean') {
+        if (!Object.prototype.hasOwnProperty.call(CAPABILITIES, data.capability) || typeof data.enabled !== 'boolean') {
           throw new GatewayError('invalid-argument', 'Unknown capability or enabled flag.');
         }
         if (data.enabled && !CAPABILITIES[data.capability].implemented) {
@@ -305,18 +307,17 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
         return { ...statusView(), test: { ok, mock: provider === mockProvider } };
       }
 
-      case 'generate': {
-        assertRunnable(config, data.capability);
-        const prompt = validatePrompt(data.prompt, config);
+      case 'boudreauxDemo': {
+        assertRunnable(config, 'boudreaux_ai');
+        const topic = getTopic(data.topic);
+        if (!topic) throw new GatewayError('invalid-argument', 'Unknown demo topic.');
+        // Deliberately does not select a provider, so a future live adapter
+        // cannot silently turn these demo interactions into outbound requests.
         const rate = await store.consumeRate(auth.uid, config.limits, now());
         if (!rate.allowed) {
           throw new GatewayError('resource-exhausted', 'AI gateway rate limit reached. Try again later.');
         }
-        const provider = selectProvider(config, liveEnabled);
-        const result = await withTimeout(
-          provider.generate({ model: config.model, prompt }),
-          providerTimeoutMs
-        );
+
         const usage = {
           totalRequests: config.usage.totalRequests + 1,
           totalTests: config.usage.totalTests,
@@ -324,8 +325,13 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
         };
         await store.saveConfig({ usage });
         // Response text is returned to the owner only; never logged/stored.
-        return { text: result.text, model: result.model, mock: result.mock === true };
+        return { text: topic.reply, model: 'mock', mock: true };
       }
+
+      case 'generate':
+        // Free-form data is not authorized by this foundation, even under
+        // the connection-test capability. Use fixed-message testConnection.
+        throw new GatewayError('failed-precondition', 'Free-form AI generation is disabled.');
 
       default:
         throw new GatewayError('invalid-argument', 'Unknown action.');

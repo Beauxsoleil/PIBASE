@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const files = [
   'ai-settings.js',
+  'boudreaux-gateway.js',
+  'boudreaux-core.js',
+  'functions/lib/boudreaux-demo.js',
   'functions/index.js',
   'functions/lib/gateway.js',
   'functions/lib/store.js',
