@@ -1,0 +1,74 @@
+'use strict';
+// PIBASE AI gateway — second-generation callable Cloud Function.
+//
+// Foundation release: MOCK PROVIDER ONLY. Live GenAI.mil requests are
+// hard-disabled (GENAI_MIL_LIVE_ENABLED defaults to false and the live
+// adapter is unimplemented) until the provider endpoint/auth/models and
+// permission for Firebase-hosted use are verified from authoritative
+// GenAI.mil documentation and approved in a separately reviewed change.
+// See docs/genai-mil-ai.md. Do not deploy without that review.
+//
+// The API key lives only in Google Cloud Secret Manager, declared with
+// defineSecret() and bound to this function alone. It is never read in
+// mock mode, never returned to clients, and never logged. Prompt and
+// response content are never logged either; only action outcomes and
+// counts are recorded (see lib/gateway.js, lib/store.js).
+
+const { onCall, HttpsError } = require('firebase-functions/v2/https');
+const { defineSecret, defineBoolean } = require('firebase-functions/params');
+const { initializeApp } = require('firebase-admin/app');
+const { getFirestore } = require('firebase-admin/firestore');
+const { handleAction, GatewayError } = require('./lib/gateway');
+const { createFirestoreStore } = require('./lib/store');
+
+initializeApp();
+
+// Secret declaration only — the value is entered by the owner directly in
+// Secret Manager / the Firebase CLI prompt, never in this repository.
+const GENAI_MIL_API_KEY = defineSecret('GENAI_MIL_API_KEY');
+
+// Deployment-time gates (non-secret parameters, set in functions/.env at
+// deploy time; defaults keep everything off).
+const GENAI_MIL_LIVE_ENABLED = defineBoolean('GENAI_MIL_LIVE_ENABLED', { default: false });
+const AI_GATEWAY_KILL_SWITCH = defineBoolean('AI_GATEWAY_KILL_SWITCH', { default: false });
+
+exports.aiGateway = onCall(
+  {
+    region: 'us-central1',
+    secrets: [GENAI_MIL_API_KEY],
+    timeoutSeconds: 30,
+    memory: '256MiB',
+    maxInstances: 2,
+    concurrency: 10,
+    // Dedicated least-privilege service account (owner creates it before
+    // first deploy; see docs/genai-mil-ai.md). It needs only Firestore
+    // access to the gateway's own documents and secretAccessor on the
+    // GENAI_MIL_API_KEY secret — not the default compute account's
+    // project-wide editor role.
+    serviceAccount: 'pibase-ai-gateway@pi-base-a3a09.iam.gserviceaccount.com',
+    // App Check is not yet configured for the PIBASE web app; enabling
+    // enforcement now would block the owner UI. Turn this on only after
+    // App Check is registered and verified (docs/genai-mil-ai.md).
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    try {
+      if (AI_GATEWAY_KILL_SWITCH.value()) {
+        throw new GatewayError('failed-precondition', 'AI gateway emergency kill switch is on.');
+      }
+      const store = createFirestoreStore(getFirestore());
+      return await handleAction({
+        auth: request.auth || null,
+        data: request.data,
+        store,
+        liveEnabled: GENAI_MIL_LIVE_ENABLED.value(),
+      });
+    } catch (err) {
+      if (err instanceof GatewayError) {
+        throw new HttpsError(err.code, err.message);
+      }
+      // Sanitized: no internals, provider bodies, or credentials leak.
+      throw new HttpsError('internal', 'AI gateway request failed.');
+    }
+  }
+);
