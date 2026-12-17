@@ -22,6 +22,10 @@ function publishOwner(status) {
     verified: !!status,
     demoAvailable: capability?.implemented === true,
     demoEnabled: !!(status?.enabled && !status?.killSwitch && capability?.enabled),
+    liveAvailable: status?.live?.available === true,
+    liveReady: status?.live?.enabled === true && status?.live?.lastTestOk === true,
+    freeformAvailable:status?.live?.freeformAvailable===true,
+    freeformReady: status?.live?.freeformEnabled===true && status?.live?.lastTestOk===true,
   });
   window.__PIBASE_BOUDREAUX_STATUS__ = value;
   window.dispatchEvent(new CustomEvent('pibase:ai-owner', { detail: value }));
@@ -58,9 +62,12 @@ function render(body, status, message) {
     ['Configuration status', status.configurationStatus],
     ['Connection status', status.connectionStatus],
     ['Last successful connection test', status.lastSuccessfulTestAt || 'Never'],
-    ['Selected model', status.model],
+    ['Mock model', status.model],
     ['Integration', status.enabled ? 'Enabled' : 'Disabled'],
     ['Emergency kill switch', status.killSwitch ? 'ON' : 'Off'],
+    ['Live provider', !status.live?.available ? 'Not authorized/configured' : status.live.enabled ? 'Enabled' : 'Disabled'],
+    ['Live connection test', status.live?.lastTestOk === true ? 'Passed' : status.live?.lastTestOk === false ? 'Failed' : 'Not tested'],
+    ['General chat',status.live?.freeformAvailable!==true?'Not approved/configured':status.live.freeformEnabled?'Enabled':'Disabled'],
     ['Usage', `${status.usage.totalRequests} requests · ${status.usage.totalTests} tests`],
     ['Limits', `${status.limits.perMinute}/min · ${status.limits.perDay}/day · ${status.limits.maxPromptChars} chars max`],
   ];
@@ -71,9 +78,8 @@ function render(body, status, message) {
     body.append(row);
   }
   body.append(el('div', 'helper',
-    'Live GenAI.mil requests stay disabled until authorization and provider ' +
-    'documentation are verified. The API key lives only in Secret Manager ' +
-    'and is never shown here.'));
+    'Live requests require a reviewed deployment profile and authorization. Mock and live tests are separate. ' +
+    'The credential stays in Secret Manager and is never shown here.'));
 
   const actions = el('div', 'mission-save');
   const toggle = el('button', 'btn btn-secondary', status.enabled ? 'Disable AI' : 'Enable AI');
@@ -92,6 +98,22 @@ function render(body, status, message) {
     demoToggle.addEventListener('click', () => act(body, { action: 'setCapability', capability: 'boudreaux_ai', enabled: !demo.enabled }));
     actions.append(demoToggle);
   }
+  if (status.live?.available === true) {
+    const liveToggle = el('button', 'btn btn-secondary', status.capabilities?.boudreaux_live?.enabled ? 'Disable live topics' : 'Enable live topics');
+    liveToggle.type = 'button';
+    liveToggle.addEventListener('click', () => act(body,{action:'setCapability',capability:'boudreaux_live',enabled:!status.capabilities?.boudreaux_live?.enabled}));
+    const liveTest = el('button','btn btn-secondary','Test live connection');
+    liveTest.type = 'button';
+    liveTest.disabled = !status.live.enabled;
+    liveTest.addEventListener('click', () => act(body,{action:'testLiveConnection'},'Live connection test passed.'));
+    actions.append(liveToggle,liveTest);
+    if(status.live.freeformAvailable===true){
+      const general=el('button','btn btn-secondary',status.capabilities?.boudreaux_chat?.enabled?'Disable general chat':'Enable general chat');
+      general.type='button';
+      general.addEventListener('click',()=>act(body,{action:'setCapability',capability:'boudreaux_chat',enabled:!status.capabilities?.boudreaux_chat?.enabled}));
+      actions.append(general);
+    }
+  }
   const note = el('div', null, message || '');
   note.style.cssText = 'font-size:.72rem;color:var(--teal);min-height:1em;';
   actions.append(toggle, testBtn, kill, note);
@@ -101,6 +123,7 @@ function render(body, status, message) {
 async function act(body, data, successMessage) {
   const user = auth.currentUser;
   const buttons = [...body.querySelectorAll('button')];
+  const wasDisabled = buttons.map(button => button.disabled);
   buttons.forEach(button => { button.disabled = true; });
   try {
     const status = await call(data);
@@ -109,13 +132,23 @@ async function act(body, data, successMessage) {
     render(body, status, successMessage || 'Saved.');
   } catch (err) {
     if (auth.currentUser !== user) return;
+    // A failed live test invalidates connection readiness on the server.
+    // Fetch fresh status when possible; otherwise fail closed in the UI.
+    if(data.action==='testLiveConnection'){
+      publishOwner(null);
+      try{
+        const fresh=await call({action:'status'});
+        if(user && auth.currentUser===user){publishOwner(fresh);render(body,fresh,'Live connection test failed.');}
+      }catch{}
+      if(auth.currentUser!==user)return;
+    }
     // Sanitized server message only; no key/prompt/response content exists here.
     const note = body.querySelector('.mission-save div');
     if (note) {
       note.style.color = '#E08B77';
       note.textContent = (err && err.message) || 'AI gateway request failed.';
     }
-  } finally { buttons.forEach(button => { button.disabled = false; }); }
+  } finally { buttons.forEach((button,index) => { button.disabled = wasDisabled[index]; }); }
 }
 
 function init() {

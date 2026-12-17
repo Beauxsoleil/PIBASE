@@ -1,12 +1,9 @@
 'use strict';
 // PIBASE AI gateway — second-generation callable Cloud Function.
 //
-// Foundation release: MOCK PROVIDER ONLY. Live GenAI.mil requests are
-// hard-disabled (GENAI_MIL_LIVE_ENABLED defaults to false and the live
-// adapter is unimplemented) until the provider endpoint/auth/models and
-// permission for Firebase-hosted use are verified from authoritative
-// GenAI.mil documentation and approved in a separately reviewed change.
-// See docs/genai-mil-ai.md. Do not deploy without that review.
+// Live GenAI.mil requests are disabled by default and require a reviewed
+// private deployment profile, authorized use, owner controls and a separate
+// successful live test. See docs/compatible-live-chat.md.
 //
 // The API key lives only in Google Cloud Secret Manager, declared with
 // defineSecret() and bound to this function alone. It is never read in
@@ -20,12 +17,16 @@ const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 const { handleAction, GatewayError } = require('./lib/gateway');
 const { createFirestoreStore } = require('./lib/store');
+const { createCompatibleChat } = require('./lib/compatible-chat');
+const { readLiveProfile } = require('./lib/live-profile');
 
 initializeApp();
 
 // Secret declaration only — the value is entered by the owner directly in
 // Secret Manager / the Firebase CLI prompt, never in this repository.
 const GENAI_MIL_API_KEY = defineSecret('GENAI_MIL_API_KEY');
+// Separate private deployment metadata; set to {} for a mock-only deployment.
+const GENAI_MIL_PROFILE = defineSecret('GENAI_MIL_PROFILE');
 
 // Deployment-time gates (non-secret parameters, set in functions/.env at
 // deploy time; defaults keep everything off).
@@ -35,7 +36,7 @@ const AI_GATEWAY_KILL_SWITCH = defineBoolean('AI_GATEWAY_KILL_SWITCH', { default
 exports.aiGateway = onCall(
   {
     region: 'us-central1',
-    secrets: [GENAI_MIL_API_KEY],
+    secrets: [GENAI_MIL_API_KEY, GENAI_MIL_PROFILE],
     timeoutSeconds: 30,
     memory: '256MiB',
     maxInstances: 2,
@@ -57,11 +58,16 @@ exports.aiGateway = onCall(
         throw new GatewayError('failed-precondition', 'AI gateway emergency kill switch is on.');
       }
       const store = createFirestoreStore(getFirestore());
+      const liveEnabled = GENAI_MIL_LIVE_ENABLED.value();
+      // Profile is intentionally not even read when deployed in mock mode.
+      let approvedLiveProfile=null;
+      if(liveEnabled){try{approvedLiveProfile=readLiveProfile(GENAI_MIL_PROFILE.value());}catch{}}
       return await handleAction({
         auth: request.auth || null,
         data: request.data,
         store,
-        liveEnabled: GENAI_MIL_LIVE_ENABLED.value(),
+        liveEnabled,
+        liveProvider: createCompatibleChat({profile: approvedLiveProfile, readSecret: () => GENAI_MIL_API_KEY.value()}),
       });
     } catch (err) {
       if (err instanceof GatewayError) {
