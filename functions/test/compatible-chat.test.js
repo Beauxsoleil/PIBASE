@@ -99,7 +99,7 @@ test('real route is separately enabled and tested, sends only server-owned messa
   assert.equal(passed.test.mock,false);assert.equal(passed.live.lastTestOk,true);
   assert.equal(seen[0].prompt,CONNECTION_TEST_MESSAGE);
   const answer=await call(s,{action:'boudreauxLive',topic:'plan_week'},opts);
-  assert.equal(answer.mock,false);
+  assert.equal(answer.mock,false);assert.equal(answer.model,'live');
   assert.deepEqual(seen[1],{system:SYSTEM_PROMPT,prompt:TOPICS.plan_week.prompt});
   assert.ok(!JSON.stringify(s.state).includes('Synthetic from provider'));
   for(const payload of [{action:'boudreauxLive',topic:'private details'},{action:'boudreauxLive',topic:'plan_week',prompt:'private details'},{action:'generate',capability:'boudreaux_live',prompt:'private details'}]){
