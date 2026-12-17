@@ -10,11 +10,11 @@ var reduce=!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: red
 var poses={idle:[0],talk:[1,0],salute:[5],think:[2],sleep:[11],celebrate:[6,10,6,10],walk:[8,9,8,9],point:[7],work:[3,4,3,4]};
 var current='idle',until=0,ticks=0,lastActivity=Date.now(),data={items:[],target:0,fiscalYear:null,active:0},panelOpen=false,tab='brief',host,sprite,panel,launcher;
 var core=window.PibaseBoudreauxCore;
-var aiStatus=window.__PIBASE_BOUDREAUX_STATUS__||{},chat=[],chatBusy=false,chatEpoch=0,chatError='',lastTopic=null,template=null,copyNotice='';
+var aiStatus=window.__PIBASE_BOUDREAUX_STATUS__||{},chat=[],chatBusy=false,chatEpoch=0,chatMode='mock',chatError='',lastTopic=null,template=null,copyNotice='';
 function resetChat(){chatEpoch++;chat=[];chatBusy=false;chatError='';lastTopic=null;copyNotice='';}
 window.addEventListener('pibase:ai-owner',function(e){
   aiStatus=e.detail||{};
-  if(!aiStatus.verified||!aiStatus.demoEnabled)resetChat();
+  if(!aiStatus.verified||(chatMode==='live'?!aiStatus.liveReady:!aiStatus.demoEnabled)){resetChat();chatMode='mock';}
   if(!aiStatus.verified&&tab==='chat')tab='brief';
   if(panelOpen)renderPanel();
 });
@@ -34,31 +34,41 @@ function copyText(text){
   }else{copyNotice='Select the text manually to copy.';if(panelOpen)renderPanel();}
 }
 async function ask(topic,replace){
-  if(!aiStatus.verified||!aiStatus.demoEnabled||chatBusy||!core||!core.topics.some(function(t){return t.id===topic.id;}))return;
+  if(!aiStatus.verified||(chatMode==='live'?!aiStatus.liveReady:!aiStatus.demoEnabled)||chatBusy||!core||!core.topics.some(function(t){return t.id===topic.id;}))return;
   chatBusy=true;chatError='';copyNotice='';lastTopic=topic;
   if(replace&&chat.length&&chat[chat.length-1].role==='assistant')chat.pop();
   else if(!replace||!chat.length||chat[chat.length-1].role!=='user')chat.push({role:'user',text:topic.label});
-  chat=chat.slice(-11);var epoch=chatEpoch;
+  chat=chat.slice(-11);var epoch=chatEpoch,mode=chatMode;
   renderPanel();play('think',26000);
   try{
     var bridge=await import('./boudreaux-gateway.js');
     if(epoch!==chatEpoch)return;
-    var answer=await bridge.requestDemo(topic.id);
+    var answer=await (mode==='live'?bridge.requestLiveTopic(topic.id):bridge.requestDemo(topic.id));
     if(epoch!==chatEpoch)return;
     chat.push({role:'assistant',text:answer});play('talk',2200);
-  }catch(e){if(epoch===chatEpoch){chatError='Demo unavailable. Check the AI integration settings or connection.';play('idle',1000);}}
+  }catch(e){if(epoch===chatEpoch){chatError=(mode==='live'?'Live topic unavailable.':'Demo unavailable.')+' Check the AI integration settings or connection.';play('idle',1000);}}
   finally{if(epoch===chatEpoch){chatBusy=false;if(panelOpen)renderPanel();}}
 }
 function renderChat(body){
-  body.appendChild(el('div','bd-status',aiStatus.demoEnabled?'Mock demonstration':'Demo disabled'));
-  body.appendChild(line('Fixed, non-sensitive topics only. No applicant or mission data is sent; replies are simulated, not live GenAI.mil responses.'));
-  if(!aiStatus.demoAvailable){body.appendChild(line('The Boudreaux demo has not been deployed to Firebase yet.'));return;}
-  if(!aiStatus.demoEnabled){body.appendChild(btn('Open AI integration settings',function(){navigate('ai-settings');}));return;}
+  var isLive=chatMode==='live';
+  if(aiStatus.liveReady){
+    var modes=el('div','bd-controls');
+    ['mock','live'].forEach(function(mode){
+      var b=btn(mode==='live'?'Live topics':'Mock demo',function(){resetChat();chatMode=mode;renderPanel();});
+      b.setAttribute('aria-pressed',String(chatMode===mode));b.disabled=chatBusy;modes.appendChild(b);
+    });body.appendChild(modes);
+  }
+  body.appendChild(el('div','bd-status',isLive?'Live fixed-topic replies':aiStatus.demoEnabled?'Mock demonstration':'Demo disabled'));
+  body.appendChild(line(isLive?'Only fixed generic prompts are sent. Applicant and mission information and conversation history stay out of the request.':'Fixed, non-sensitive topics only. No applicant or mission data is sent; replies are simulated, not live AI responses.'));
+  if(!aiStatus.liveAvailable)body.appendChild(line('Live provider is not configured or authorized.'));
+  else if(!aiStatus.liveReady)body.appendChild(btn('Configure and test live topics',function(){navigate('ai-settings');}));
+  if(!isLive&&!aiStatus.demoAvailable){body.appendChild(line('The Boudreaux demo has not been deployed to Firebase yet.'));return;}
+  if(isLive?!aiStatus.liveReady:!aiStatus.demoEnabled){body.appendChild(btn('Open AI integration settings',function(){navigate('ai-settings');}));return;}
   var transcript=el('div','bd-chat');transcript.setAttribute('role','log');transcript.setAttribute('aria-live','polite');
   if(!chat.length)transcript.appendChild(el('div','bd-bubble bd-assistant','Ready when you are. Pick a topic or open Briefing for your local workload.'));
   chat.forEach(function(msg){
     var bubble=el('div','bd-bubble '+(msg.role==='user'?'bd-user':'bd-assistant'));
-    bubble.appendChild(el('small','',msg.role==='user'?'You':'Boudreaux · mock'));
+    bubble.appendChild(el('small','',msg.role==='user'?'You':isLive?'Boudreaux · live':'Boudreaux · mock'));
     bubble.appendChild(el('div','bd-message',msg.text));
     if(msg.role==='assistant'){var copy=btn('Copy',function(){copyText(msg.text);});copy.className+=' bd-small';bubble.appendChild(copy);}
     transcript.appendChild(bubble);

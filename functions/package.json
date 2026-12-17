@@ -3,7 +3,7 @@
     "firebase-admin": "^13.0.0",
     "firebase-functions": "^6.0.0"
   },
-  "description": "PIBASE Cloud Functions (AI gateway foundation; mock provider only, live GenAI.mil disabled)",
+  "description": "PIBASE Cloud Functions (AI gateway; mock provider and dormant compatible transport)",
   "engines": {
     "node": "22"
   },
@@ -13,6 +13,6 @@
   "scripts": {
     "deploy": "firebase deploy --only functions:aiGateway",
     "serve": "firebase emulators:start --only functions,firestore,auth",
-    "test": "node --test test/gateway.test.js"
+    "test": "node --test test/*.test.js"
   }
 }

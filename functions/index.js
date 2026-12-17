@@ -3,7 +3,7 @@
 //
 // Foundation release: MOCK PROVIDER ONLY. Live GenAI.mil requests are
 // hard-disabled (GENAI_MIL_LIVE_ENABLED defaults to false and the live
-// adapter is unimplemented) until the provider endpoint/auth/models and
+// profile is intentionally empty) until the provider endpoint/auth/models and
 // permission for Firebase-hosted use are verified from authoritative
 // GenAI.mil documentation and approved in a separately reviewed change.
 // See docs/genai-mil-ai.md. Do not deploy without that review.
@@ -20,6 +20,8 @@ const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 const { handleAction, GatewayError } = require('./lib/gateway');
 const { createFirestoreStore } = require('./lib/store');
+const { createCompatibleChat } = require('./lib/compatible-chat');
+const approvedLiveProfile = require('./lib/live-profile');
 
 initializeApp();
 
@@ -62,6 +64,7 @@ exports.aiGateway = onCall(
         data: request.data,
         store,
         liveEnabled: GENAI_MIL_LIVE_ENABLED.value(),
+        liveProvider: createCompatibleChat({profile: approvedLiveProfile, readSecret: () => GENAI_MIL_API_KEY.value()}),
       });
     } catch (err) {
       if (err instanceof GatewayError) {

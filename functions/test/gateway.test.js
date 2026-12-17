@@ -174,7 +174,7 @@ test('live adapter refuses and has no endpoint (no SSRF surface)', async () => {
 
 test('static checks: no credential material, no applicant access, no logging of content', () => {
   const root = path.join(__dirname, '..');
-  const sources = ['index.js', 'lib/gateway.js', 'lib/store.js', 'lib/boudreaux-demo.js']
+  const sources = ['index.js', 'lib/gateway.js', 'lib/store.js', 'lib/boudreaux-demo.js', 'lib/compatible-chat.js', 'lib/live-profile.js']
     .map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
   // Secret is declared, never assigned a literal value.
   assert.match(sources, /defineSecret\('GENAI_MIL_API_KEY'\)/);
@@ -187,6 +187,6 @@ test('static checks: no credential material, no applicant access, no logging of 
   }
   // No console logging at all in gateway code (nothing to leak content).
   assert.ok(!/console\.(log|info|warn|error)/.test(sources));
-  // No outbound fetch in the foundation release.
+  // No direct fetch invocation in gateway; transport is injected and live profile empty.
   assert.ok(!/\bfetch\s*\(/.test(sources));
 });

@@ -12,6 +12,8 @@ const files = [
   'boudreaux-gateway.js',
   'boudreaux-core.js',
   'functions/lib/boudreaux-demo.js',
+  'functions/lib/compatible-chat.js',
+  'functions/lib/live-profile.js',
   'functions/index.js',
   'functions/lib/gateway.js',
   'functions/lib/store.js',

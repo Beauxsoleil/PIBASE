@@ -14,3 +14,14 @@ export async function requestDemo(topic) {
   }
   return result.data.text;
 }
+
+// Separate route; the UI must explicitly choose live mode. No free-form text.
+export async function requestLiveTopic(topic) {
+  const user=auth.currentUser;
+  if(!user || user.isAnonymous || !topics.has(topic))throw new Error('Live topic unavailable.');
+  const result=await gateway({action:'boudreauxLive',topic});
+  if(auth.currentUser!==user || result.data?.mock!==false || typeof result.data.text!=='string') {
+    throw new Error('Live topic unavailable.');
+  }
+  return result.data.text;
+}

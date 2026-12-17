@@ -15,7 +15,8 @@
 //   at all (live requests are hard-disabled; see docs/genai-mil-ai.md).
 // - No fallback to any commercial AI service.
 
-const { getTopic } = require('./boudreaux-demo');
+const { getTopic, SYSTEM_PROMPT } = require('./boudreaux-demo');
+const { ChatTransportError } = require('./compatible-chat');
 const PROVIDER_NAME = 'GenAI.mil';
 
 // Only models verified against authoritative provider documentation may be
@@ -26,11 +27,12 @@ const MODEL_ALLOWLIST = Object.freeze(['mock']);
 // Fixed, non-sensitive connection-test message. Never user-supplied.
 const CONNECTION_TEST_MESSAGE = 'PIBASE AI gateway connection test. Reply with OK.';
 
-// Capabilities are individually gated. Only the fixed test and Boudreaux
-// mock demonstration are implemented; unrestricted generation stays off.
+// Capabilities are individually gated. Live fixed topics require a reviewed
+// profile and successful separate live test; unrestricted generation stays off.
 const CAPABILITIES = Object.freeze({
   connection_test: { implemented: true, description: 'Fixed-message connection test' },
   boudreaux_ai: { implemented: true, description: 'Boudreaux fixed-topic mock demonstration; no live AI' },
+  boudreaux_live: { implemented: true, description: 'Separate authorized fixed-topic live replies' },
   recruiting_briefing: { implemented: false, description: 'Daily recruiting briefings' },
   mission_analysis: { implemented: false, description: 'Mission progress analysis' },
   statement_drafting: { implemented: false, description: 'Drafting applicant statements (requires separate PII authorization)' },
@@ -47,6 +49,8 @@ const DEFAULT_CONFIG = Object.freeze({
   limits: { perMinute: 10, perDay: 100, maxPromptChars: 4000 },
   lastTestAt: null,
   lastTestOk: null,
+  lastLiveTestAt: null,
+  lastLiveTestOk: null,
   usage: { totalRequests: 0, totalTests: 0, lastRequestAt: null },
 });
 
@@ -60,6 +64,7 @@ class GatewayError extends Error {
 // Sanitized error: never leak provider bodies, credentials, or internals.
 function sanitizeError(err) {
   if (err instanceof GatewayError) return err;
+  if (err instanceof ChatTransportError) return new GatewayError(err.code,err.message);
   return new GatewayError('internal', 'AI gateway request failed.');
 }
 
@@ -92,6 +97,8 @@ function normalizeConfig(raw) {
     limits,
     lastTestAt: typeof c.lastTestAt === 'string' ? c.lastTestAt : null,
     lastTestOk: typeof c.lastTestOk === 'boolean' ? c.lastTestOk : null,
+    lastLiveTestAt: typeof c.lastLiveTestAt === 'string' ? c.lastLiveTestAt : null,
+    lastLiveTestOk: typeof c.lastLiveTestOk === 'boolean' ? c.lastLiveTestOk : null,
     usage: {
       totalRequests: Number(c.usage && c.usage.totalRequests) || 0,
       totalTests: Number(c.usage && c.usage.totalTests) || 0,
@@ -173,7 +180,7 @@ function withTimeout(promise, ms) {
 //   getConfig() -> raw config | null
 //   saveConfig(patch) -> void
 //   consumeRate(uid, limits, nowMs) -> {allowed, retryAfterSeconds}
-async function handleAction({ auth, data, store, liveEnabled = false, now = () => Date.now(), providerTimeoutMs = 20000 }) {
+async function handleAction({ auth, data, store, liveEnabled = false, liveProvider = null, now = () => Date.now(), providerTimeoutMs = 20000 }) {
   try {
     if (!data || typeof data !== 'object' || typeof data.action !== 'string') {
       throw new GatewayError('invalid-argument', 'Missing action.');
@@ -187,6 +194,8 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
       setCapability: ['action', 'capability', 'enabled'],
       testConnection: ['action'],
       boudreauxDemo: ['action', 'topic'],
+      testLiveConnection: ['action'],
+      boudreauxLive: ['action', 'topic'],
       generate: ['action', 'capability', 'prompt'],
     };
     const allowed = Object.prototype.hasOwnProperty.call(allowedFields, data.action) ? allowedFields[data.action] : null;
@@ -201,12 +210,19 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
     assertOwner(auth, access);
     const config = normalizeConfig(await store.getConfig());
 
+    const liveAvailable = liveEnabled === true && liveProvider?.available === true && typeof liveProvider.generate === 'function';
+    function assertLive() {
+      if (!liveAvailable) throw new GatewayError('failed-precondition','Live provider is not configured or authorized.');
+      assertRunnable(config,'boudreaux_live');
+    }
     const statusView = () => ({
       provider: PROVIDER_NAME,
       // The secret value is never read for status and never returned.
-      configurationStatus: liveEnabled
+      configurationStatus: liveAvailable ? 'live-profile-configured' : liveEnabled
         ? 'mock-only-live-parameter-set-no-adapter'
         : 'mock-only-live-disabled',
+      live: {available:liveAvailable, enabled:liveAvailable && config.enabled && !config.killSwitch && config.capabilities.boudreaux_live === true,
+        lastTestOk:liveAvailable ? config.lastLiveTestOk : null, lastTestAt:liveAvailable ? config.lastLiveTestAt : null},
       connectionStatus: config.lastTestOk === null
         ? 'not-tested'
         : config.lastTestOk ? 'last-test-ok' : 'last-test-failed',
@@ -234,7 +250,9 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
         if (typeof data.enabled !== 'boolean') {
           throw new GatewayError('invalid-argument', 'enabled must be a boolean.');
         }
-        await store.saveConfig({ enabled: data.enabled });
+        const patch={enabled:data.enabled};
+        if (!data.enabled){patch.lastLiveTestOk=null;patch.lastLiveTestAt=null;config.lastLiveTestOk=null;config.lastLiveTestAt=null;}
+        await store.saveConfig(patch);
         config.enabled = data.enabled;
         return statusView();
       }
@@ -243,7 +261,9 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
         if (typeof data.killSwitch !== 'boolean') {
           throw new GatewayError('invalid-argument', 'killSwitch must be a boolean.');
         }
-        await store.saveConfig({ killSwitch: data.killSwitch });
+        const patch={killSwitch:data.killSwitch};
+        if (data.killSwitch){patch.lastLiveTestOk=null;patch.lastLiveTestAt=null;config.lastLiveTestOk=null;config.lastLiveTestAt=null;}
+        await store.saveConfig(patch);
         config.killSwitch = data.killSwitch;
         return statusView();
       }
@@ -264,8 +284,16 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
         if (data.enabled && !CAPABILITIES[data.capability].implemented) {
           throw new GatewayError('failed-precondition', 'Capability is not implemented yet.');
         }
+        if (data.enabled && data.capability === 'boudreaux_live' && !liveAvailable) {
+          throw new GatewayError('failed-precondition','Live provider is not configured or authorized.');
+        }
         const capabilities = { ...config.capabilities, [data.capability]: data.enabled };
-        await store.saveConfig({ capabilities });
+        const patch = {capabilities};
+        if(data.capability === 'boudreaux_live'){
+          patch.lastLiveTestOk=null;patch.lastLiveTestAt=null;
+          config.lastLiveTestOk=null;config.lastLiveTestAt=null;
+        }
+        await store.saveConfig(patch);
         config.capabilities = capabilities;
         return statusView();
       }
@@ -276,7 +304,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
         if (!rate.allowed) {
           throw new GatewayError('resource-exhausted', 'AI gateway rate limit reached. Try again later.');
         }
-        const provider = selectProvider(config, liveEnabled);
+        const provider = mockProvider;
         let ok = false;
         try {
           await withTimeout(
@@ -326,6 +354,43 @@ async function handleAction({ auth, data, store, liveEnabled = false, now = () =
         await store.saveConfig({ usage });
         // Response text is returned to the owner only; never logged/stored.
         return { text: topic.reply, model: 'mock', mock: true };
+      }
+
+      case 'testLiveConnection':
+      case 'boudreauxLive': {
+        assertLive();
+        const testing = data.action === 'testLiveConnection';
+        const topic = testing ? null : getTopic(data.topic);
+        if (!testing && !topic) throw new GatewayError('invalid-argument','Unknown live topic.');
+        if (!testing && config.lastLiveTestOk !== true) {
+          throw new GatewayError('failed-precondition','Test the live connection first.');
+        }
+        const rate = await store.consumeRate(auth.uid, config.limits, now());
+        if (!rate.allowed) throw new GatewayError('resource-exhausted','AI gateway rate limit reached. Try again later.');
+        // Both messages are server-authored. No caller text or local pipeline
+        // data can reach the generic transport. Remote replies are plain text.
+        let result;
+        try {
+          result = await liveProvider.generate({
+            system: testing ? 'Reply with OK to the synthetic connectivity test.' : SYSTEM_PROMPT,
+            prompt: testing ? CONNECTION_TEST_MESSAGE : topic.prompt
+          });
+          if (result?.mock !== false || typeof result.text !== 'string' || !result.text.trim()) {
+            throw new GatewayError('unavailable','Live provider returned an unexpected reply.');
+          }
+        } catch (err) {
+          if (testing) await store.saveConfig({lastLiveTestOk:false,lastLiveTestAt:new Date(now()).toISOString()});
+          throw sanitizeError(err);
+        }
+        const usage = {totalRequests:config.usage.totalRequests+1,
+          totalTests:config.usage.totalTests+(testing?1:0),lastRequestAt:new Date(now()).toISOString()};
+        if (testing) {
+          config.lastLiveTestOk=true;config.lastLiveTestAt=new Date(now()).toISOString();config.usage=usage;
+          await store.saveConfig({lastLiveTestOk:true,lastLiveTestAt:config.lastLiveTestAt,usage});
+          return {...statusView(),test:{ok:true,mock:false}};
+        }
+        await store.saveConfig({usage});
+        return {text:result.text,model:result.model,mock:false};
       }
 
       case 'generate':
