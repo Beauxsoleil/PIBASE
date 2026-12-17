@@ -19,7 +19,10 @@ function validateProfile(profile) {
       typeof profile.endpoint !== 'string' ||
       typeof profile.model !== 'string' ||
       !/^[a-zA-Z0-9._:/-]{1,120}$/.test(profile.model) ||
-      profile.auth !== 'bearer' ||
+      !['bearer','api-key'].includes(profile.auth) ||
+      (profile.auth === 'api-key' && (typeof profile.authHeader!=='string'||!/^(?:authorization|api-key|x-api-key|x-[a-z0-9-]{1,40}-api-key)$/i.test(profile.authHeader))) ||
+      (profile.auth === 'bearer' && profile.authHeader && (typeof profile.authHeader!=='string'||profile.authHeader.toLowerCase() !== 'authorization')) ||
+      (profile.tokenField && !['max_tokens','max_completion_tokens'].includes(profile.tokenField)) ||
       !Number.isSafeInteger(profile.maxOutputTokens) ||
       profile.maxOutputTokens < 1 || profile.maxOutputTokens > 2048) return null;
   try {
@@ -33,7 +36,9 @@ function validateProfile(profile) {
         url.hostname.endsWith('.localhost') || url.hostname.endsWith('.local') ||
         url.hostname.endsWith('.internal')) return null;
     return Object.freeze({endpoint:url.href, model:profile.model,
-      maxOutputTokens:profile.maxOutputTokens});
+      maxOutputTokens:profile.maxOutputTokens, auth:profile.auth,
+      authHeader:profile.auth==='bearer'?'Authorization':profile.authHeader,
+      tokenField:profile.tokenField||'max_tokens',freeformAllowed:profile.allowFreeform===true,revision:profile.revision||null});
   } catch { return null; }
 }
 
@@ -75,11 +80,13 @@ function statusError(status) {
 function createCompatibleChat({profile, readSecret, transport = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT} = {}) {
   const checked = validateProfile(profile);
   const available = Boolean(checked && typeof readSecret === 'function' && typeof transport === 'function');
-  async function generate({system, prompt} = {}) {
+  async function generate({system, prompt, history=[]} = {}) {
     // No secret retrieval or network until the reviewed profile is present.
     if (!available) throw fail('failed-precondition', 'Live provider is not configured.');
     if (typeof system !== 'string' || typeof prompt !== 'string' || !system.trim() ||
-        !prompt.trim() || system.length + prompt.length > MAX_PROMPT_CHARS) {
+        !prompt.trim() || !Array.isArray(history) || history.length>6 || (history.length>0&&!checked.freeformAllowed) ||
+        history.some((m,i)=>!m||typeof m.content!=='string'||m.role!==(i%2===0?'user':'assistant')) ||
+        history.length%2!==0 || system.length + prompt.length + history.reduce((n,m)=>n+m.content.length,0) > MAX_PROMPT_CHARS) {
       throw fail('invalid-argument', 'AI request exceeds the permitted limits.');
     }
     const abort = new AbortController();
@@ -92,10 +99,10 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
       const response = await transport(checked.endpoint, {
         method: 'POST', redirect: 'error', cache: 'no-store',
         signal: abort.signal,
-        headers: {'Content-Type':'application/json','Accept':'application/json','Authorization':'Bearer '+key},
+        headers: {'Content-Type':'application/json','Accept':'application/json',[checked.authHeader]:checked.auth==='bearer'?'Bearer '+key:key},
         body: JSON.stringify({model:checked.model,messages:[
-          {role:'system',content:system},{role:'user',content:prompt}
-        ],stream:false,max_tokens:checked.maxOutputTokens})
+          {role:'system',content:system},...history.map(m=>({role:m.role,content:m.content})),{role:'user',content:prompt}
+        ],stream:false,[checked.tokenField]:checked.maxOutputTokens})
       });
       if (!response.ok) {
         await response.body?.cancel().catch(()=>{});
@@ -116,7 +123,7 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
       throw fail('unavailable', 'AI provider request failed.');
     } finally { clearTimeout(timer); }
   }
-  return Object.freeze({available,generate});
+  return Object.freeze({available,freeformAllowed:available && checked.freeformAllowed,revision:available?checked.revision:null,generate});
 }
 
 module.exports = {createCompatibleChat,validateProfile,ChatTransportError,MAX_RESPONSE_BYTES};

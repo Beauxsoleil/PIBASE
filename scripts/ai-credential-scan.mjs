@@ -14,6 +14,7 @@ const files = [
   'functions/lib/boudreaux-demo.js',
   'functions/lib/compatible-chat.js',
   'functions/lib/live-profile.js',
+  'functions/lib/freeform-chat.js',
   'functions/index.js',
   'functions/lib/gateway.js',
   'functions/lib/store.js',

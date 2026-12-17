@@ -1,5 +1,5 @@
-// Loaded only after the owner explicitly selects a demo topic.
-// Accepts topic IDs only; never receives briefing data or arbitrary user text.
+// Loaded on explicit owner chat interaction. No application data is read.
+// Separate fixed topics and approved non-sensitive conversation routes.
 import { app, auth } from './firebase-config.js';
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js';
 
@@ -23,5 +23,14 @@ export async function requestLiveTopic(topic) {
   if(auth.currentUser!==user || result.data?.mock!==false || typeof result.data.text!=='string') {
     throw new Error('Live topic unavailable.');
   }
+  return result.data.text;
+}
+
+// Manually entered text only; server validates and enforces approval gates.
+export async function requestConversation(message,history,confirmPublic) {
+  const user=auth.currentUser;
+  if(!user||user.isAnonymous||confirmPublic!==true)throw new Error('General chat unavailable.');
+  const result=await gateway({action:'boudreauxChat',message,history,confirmPublic:true});
+  if(auth.currentUser!==user||result.data?.mock!==false||typeof result.data.text!=='string')throw new Error('General chat unavailable.');
   return result.data.text;
 }

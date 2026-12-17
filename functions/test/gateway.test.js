@@ -174,7 +174,7 @@ test('live adapter refuses and has no endpoint (no SSRF surface)', async () => {
 
 test('static checks: no credential material, no applicant access, no logging of content', () => {
   const root = path.join(__dirname, '..');
-  const sources = ['index.js', 'lib/gateway.js', 'lib/store.js', 'lib/boudreaux-demo.js', 'lib/compatible-chat.js', 'lib/live-profile.js']
+  const sources = ['index.js', 'lib/gateway.js', 'lib/store.js', 'lib/boudreaux-demo.js', 'lib/compatible-chat.js', 'lib/live-profile.js', 'lib/freeform-chat.js']
     .map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
   // Secret is declared, never assigned a literal value.
   assert.match(sources, /defineSecret\('GENAI_MIL_API_KEY'\)/);

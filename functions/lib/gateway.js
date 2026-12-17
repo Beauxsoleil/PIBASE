@@ -6,17 +6,18 @@
 //   check (role === 'owner', enabled === true, non-anonymous provider),
 //   mirroring owner() in security/muse/firestore.rules. Assistant, kiosk,
 //   reviewer, and SURVEY sync roles can never invoke the gateway.
-// - The gateway NEVER reads applicant collections and never accepts
-//   applicant data. It touches only its own aiGateway config/usage store.
+// - No applicant collection reads or app-data context. The separately gated
+//   non-sensitive conversation route accepts manually entered text only.
+//   Input checks are not a complete protected-information classifier.
 // - No prompt or response content is logged or persisted. Usage records
 //   hold counts and timestamps only.
-// - No arbitrary URL forwarding: the live provider adapter has no
-//   caller-supplied endpoint and, in this foundation release, no endpoint
-//   at all (live requests are hard-disabled; see docs/genai-mil-ai.md).
+// - No arbitrary URL forwarding: the live provider adapter is pinned to a
+//   separately reviewed server-side secret profile and host.
 // - No fallback to any commercial AI service.
 
 const { getTopic, SYSTEM_PROMPT } = require('./boudreaux-demo');
 const { ChatTransportError } = require('./compatible-chat');
+const { validateConversation } = require('./freeform-chat');
 const PROVIDER_NAME = 'GenAI.mil';
 
 // Only models verified against authoritative provider documentation may be
@@ -33,6 +34,7 @@ const CAPABILITIES = Object.freeze({
   connection_test: { implemented: true, description: 'Fixed-message connection test' },
   boudreaux_ai: { implemented: true, description: 'Boudreaux fixed-topic mock demonstration; no live AI' },
   boudreaux_live: { implemented: true, description: 'Separate authorized fixed-topic live replies' },
+  boudreaux_chat: { implemented: true, description: 'General conversation only with separate non-sensitive free-form approval' },
   recruiting_briefing: { implemented: false, description: 'Daily recruiting briefings' },
   mission_analysis: { implemented: false, description: 'Mission progress analysis' },
   statement_drafting: { implemented: false, description: 'Drafting applicant statements (requires separate PII authorization)' },
@@ -99,6 +101,7 @@ function normalizeConfig(raw) {
     lastTestOk: typeof c.lastTestOk === 'boolean' ? c.lastTestOk : null,
     lastLiveTestAt: typeof c.lastLiveTestAt === 'string' ? c.lastLiveTestAt : null,
     lastLiveTestOk: typeof c.lastLiveTestOk === 'boolean' ? c.lastLiveTestOk : null,
+    lastLiveTestRevision: typeof c.lastLiveTestRevision==='string'?c.lastLiveTestRevision:null,
     usage: {
       totalRequests: Number(c.usage && c.usage.totalRequests) || 0,
       totalTests: Number(c.usage && c.usage.totalTests) || 0,
@@ -196,6 +199,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
       boudreauxDemo: ['action', 'topic'],
       testLiveConnection: ['action'],
       boudreauxLive: ['action', 'topic'],
+      boudreauxChat: ['action','message','history','confirmPublic'],
       generate: ['action', 'capability', 'prompt'],
     };
     const allowed = Object.prototype.hasOwnProperty.call(allowedFields, data.action) ? allowedFields[data.action] : null;
@@ -211,6 +215,9 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
     const config = normalizeConfig(await store.getConfig());
 
     const liveAvailable = liveEnabled === true && liveProvider?.available === true && typeof liveProvider.generate === 'function';
+    const freeformAvailable=liveAvailable && liveProvider.freeformAllowed===true;
+    const revision=liveProvider?.revision||null;
+    const currentTest=()=>liveAvailable && config.lastLiveTestRevision===revision;
     function assertLive() {
       if (!liveAvailable) throw new GatewayError('failed-precondition','Live provider is not configured or authorized.');
       assertRunnable(config,'boudreaux_live');
@@ -222,7 +229,8 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
         ? 'mock-only-live-parameter-set-no-adapter'
         : 'mock-only-live-disabled',
       live: {available:liveAvailable, enabled:liveAvailable && config.enabled && !config.killSwitch && config.capabilities.boudreaux_live === true,
-        lastTestOk:liveAvailable ? config.lastLiveTestOk : null, lastTestAt:liveAvailable ? config.lastLiveTestAt : null},
+        lastTestOk:currentTest() ? config.lastLiveTestOk : null, lastTestAt:currentTest() ? config.lastLiveTestAt : null,
+        freeformAvailable, freeformEnabled:freeformAvailable && config.enabled && !config.killSwitch && config.capabilities.boudreaux_live===true && config.capabilities.boudreaux_chat===true},
       connectionStatus: config.lastTestOk === null
         ? 'not-tested'
         : config.lastTestOk ? 'last-test-ok' : 'last-test-failed',
@@ -286,6 +294,9 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
         }
         if (data.enabled && data.capability === 'boudreaux_live' && !liveAvailable) {
           throw new GatewayError('failed-precondition','Live provider is not configured or authorized.');
+        }
+        if(data.enabled && data.capability==='boudreaux_chat' && !freeformAvailable) {
+          throw new GatewayError('failed-precondition','Free-form chat data scope is not configured or approved.');
         }
         const capabilities = { ...config.capabilities, [data.capability]: data.enabled };
         const patch = {capabilities};
@@ -357,36 +368,47 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
       }
 
       case 'testLiveConnection':
-      case 'boudreauxLive': {
+      case 'boudreauxLive':
+      case 'boudreauxChat': {
         assertLive();
         const testing = data.action === 'testLiveConnection';
-        const topic = testing ? null : getTopic(data.topic);
-        if (!testing && !topic) throw new GatewayError('invalid-argument','Unknown live topic.');
-        if (!testing && config.lastLiveTestOk !== true) {
+        const chatting = data.action === 'boudreauxChat';
+        const topic = testing || chatting ? null : getTopic(data.topic);
+        let conversation=null;
+        if(chatting){
+          if(!freeformAvailable)throw new GatewayError('failed-precondition','Free-form chat data scope is not configured or approved.');
+          assertRunnable(config,'boudreaux_chat');
+          conversation=validateConversation(data);
+          if(!conversation || conversation.prompt.length+conversation.history.reduce((n,m)=>n+m.content.length,0)>config.limits.maxPromptChars)throw new GatewayError('invalid-argument','Use only non-sensitive chat text within the size limits; remove identifiers and confirm the data scope.');
+        }
+        else if(!testing && !topic)throw new GatewayError('invalid-argument','Unknown live topic.');
+        if (!testing && (!currentTest() || config.lastLiveTestOk !== true)) {
           throw new GatewayError('failed-precondition','Test the live connection first.');
         }
         const rate = await store.consumeRate(auth.uid, config.limits, now());
         if (!rate.allowed) throw new GatewayError('resource-exhausted','AI gateway rate limit reached. Try again later.');
-        // Both messages are server-authored. No caller text or local pipeline
-        // data can reach the generic transport. Remote replies are plain text.
+        // Test and topics use server-authored messages. Separately approved
+        // conversation receives only manually entered, bounded chat text.
+        // No local pipeline context reaches the transport; replies are text.
         let result;
         try {
           result = await liveProvider.generate({
             system: testing ? 'Reply with OK to the synthetic connectivity test.' : SYSTEM_PROMPT,
-            prompt: testing ? CONNECTION_TEST_MESSAGE : topic.prompt
+            prompt: testing ? CONNECTION_TEST_MESSAGE : chatting ? conversation.prompt : topic.prompt,
+            ...(chatting?{history:conversation.history}:{})
           });
           if (result?.mock !== false || typeof result.text !== 'string' || !result.text.trim()) {
             throw new GatewayError('unavailable','Live provider returned an unexpected reply.');
           }
         } catch (err) {
-          if (testing) await store.saveConfig({lastLiveTestOk:false,lastLiveTestAt:new Date(now()).toISOString()});
+          if (testing) await store.saveConfig({lastLiveTestOk:false,lastLiveTestAt:new Date(now()).toISOString(),lastLiveTestRevision:revision});
           throw sanitizeError(err);
         }
         const usage = {totalRequests:config.usage.totalRequests+1,
           totalTests:config.usage.totalTests+(testing?1:0),lastRequestAt:new Date(now()).toISOString()};
         if (testing) {
-          config.lastLiveTestOk=true;config.lastLiveTestAt=new Date(now()).toISOString();config.usage=usage;
-          await store.saveConfig({lastLiveTestOk:true,lastLiveTestAt:config.lastLiveTestAt,usage});
+          config.lastLiveTestOk=true;config.lastLiveTestAt=new Date(now()).toISOString();config.lastLiveTestRevision=revision;config.usage=usage;
+          await store.saveConfig({lastLiveTestOk:true,lastLiveTestAt:config.lastLiveTestAt,lastLiveTestRevision:revision,usage});
           return {...statusView(),test:{ok:true,mock:false}};
         }
         await store.saveConfig({usage});

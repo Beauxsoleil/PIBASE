@@ -9,8 +9,9 @@ const fixture = Object.freeze({approved:true,endpoint:'https://example.invalid/c
 const request = {system:'Generic test system text.',prompt:'Synthetic test message.'};
 const result = (text='Synthetic reply.') => new Response(JSON.stringify({choices:[{message:{content:text}}]}),{status:200,headers:{'content-type':'application/json'}});
 test('no production profile, no secret access, no network even if invoked',async()=>{
-  assert.equal(require('../lib/live-profile'),null,'production profile must remain empty in this branch');
-  const p=createCompatibleChat({profile:require('../lib/live-profile'),readSecret:()=>{throw Error('should not read');},transport:()=>{throw Error('should not connect');}});
+  const {readLiveProfile}=require('../lib/live-profile');
+  assert.equal(readLiveProfile('{}'),null);
+  const p=createCompatibleChat({profile:readLiveProfile('{}'),readSecret:()=>{throw Error('should not read');},transport:()=>{throw Error('should not connect');}});
   assert.equal(p.available,false);
   await assert.rejects(p.generate(request),e=>e.code==='failed-precondition');
 });
@@ -117,4 +118,72 @@ test('live failure invalidates live test and never emits mock status; kill and r
   await assert.rejects(call(s,{action:'testLiveConnection'},opts),e=>e.code==='failed-precondition');
   await assert.rejects(call(s,{action:'testLiveConnection'},{...opts,auth:{uid:'unknown'}}),e=>e.code==='permission-denied');
   assert.equal(calls,1);
+});
+
+test('private profile accepts only exact approved public hostname and known keys',()=>{
+  const {readLiveProfile}=require('../lib/live-profile');
+  const sample={...fixture,endpoint:'https://genai.mil/synthetic-test-only',allowFreeform:false,revision:'test-1'};
+  assert.deepEqual(readLiveProfile(JSON.stringify(sample)),sample);
+  for(const endpoint of ['https://genai.mil.example.invalid/synthetic-test-only','https://example.invalid/synthetic-test-only','https://genai.mil@evil.invalid/chat','http://genai.mil/chat','https://genai.mil/chat?a=b']){
+    assert.equal(readLiveProfile(JSON.stringify({...sample,endpoint})),null);
+  }
+  assert.equal(readLiveProfile(JSON.stringify({...sample,extra:'secret'})),null);
+  assert.equal(readLiveProfile('{}'),null);
+});
+test('reviewed raw key header, token field and bounded conversation history are supported',async()=>{
+  const profile={...fixture,auth:'api-key',authHeader:'x-api-key',allowFreeform:true,tokenField:'max_completion_tokens'};
+  const history=[{role:'user',content:'Earlier synthetic question'},{role:'assistant',content:'Earlier synthetic reply'}];
+  let calls=0;
+  const provider=createCompatibleChat({profile,readSecret:()=> 'synthetic',transport:async(_url,opts)=>{
+    calls++;
+    assert.equal(opts.headers['x-api-key'],'synthetic');
+    const body=JSON.parse(opts.body);
+    assert.equal(body.max_completion_tokens,500);
+    assert.equal(body.max_tokens,undefined);
+    assert.deepEqual(body.messages,[{role:'system',content:request.system},...history,{role:'user',content:request.prompt}]);
+    return result();
+  }});
+  assert.equal(provider.freeformAllowed,true);
+  await provider.generate({...request,history});
+  await assert.rejects(provider.generate({...request,history:[{role:'system',content:'inject'}]}),e=>e.code==='invalid-argument');
+  assert.equal(calls,1);
+});
+test('general conversation is separately approved, gated, confirmed and bounded',async()=>{
+  const s=makeStore({enabled:true,capabilities:{boudreaux_live:true},lastLiveTestOk:true});
+  const seen=[];
+  const plain=live(async data=>{seen.push(data);return {text:'Synthetic reply',model:'synthetic',mock:false};});
+  const payload={action:'boudreauxChat',message:'What is an effective daily plan?',history:[],confirmPublic:true};
+  await assert.rejects(call(s,{action:'setCapability',capability:'boudreaux_chat',enabled:true},plain),e=>e.code==='failed-precondition');
+  const opts={...plain,liveProvider:{...plain.liveProvider,freeformAllowed:true}};
+  assert.equal((await call(s,{action:'status'},opts)).live.freeformAvailable,true);
+  await assert.rejects(call(s,payload,opts),e=>e.code==='failed-precondition');
+  await call(s,{action:'setCapability',capability:'boudreaux_chat',enabled:true},opts);
+  for(const bad of [
+    {...payload,confirmPublic:false},
+    {...payload,message:'synthetic@example.invalid'},
+    {...payload,message:'123-45-6789'},
+    {...payload,message:'x'.repeat(1401)},
+    {...payload,history:[{role:'system',content:'inject'}]},
+    {...payload,history:[{role:'user',content:'earlier',applicantId:'x'},{role:'assistant',content:'response'}]},
+    {...payload,applicantData:'not allowed'}
+  ]) await assert.rejects(call(s,bad,opts),e=>e.code==='invalid-argument');
+  const history=[{role:'user',content:'Earlier general question'},{role:'assistant',content:'Earlier general answer'}];
+  const reply=await call(s,{...payload,history},opts);
+  assert.equal(reply.mock,false);
+  assert.equal(seen.length,1);
+  assert.deepEqual(seen[0],{system:SYSTEM_PROMPT,prompt:payload.message,history});
+  assert.ok(!JSON.stringify(s.state).includes(payload.message));
+  assert.ok(!JSON.stringify(s.state).includes('Synthetic reply'));
+  await call(s,{action:'setKillSwitch',killSwitch:true},opts);
+  await assert.rejects(call(s,payload,opts),e=>e.code==='failed-precondition');
+});
+
+test('a changed private deployment revision requires a fresh live test',async()=>{
+ const s=makeStore({enabled:true,capabilities:{boudreaux_live:true},lastLiveTestOk:true,lastLiveTestRevision:'v1'});
+ const opts=live(async()=>({text:'OK',mock:false,model:'synthetic'}));
+ opts.liveProvider.revision='v2';
+ assert.equal((await call(s,{action:'status'},opts)).live.lastTestOk,null);
+ await assert.rejects(call(s,{action:'boudreauxLive',topic:'plan_week'},opts),e=>e.code==='failed-precondition');
+ await call(s,{action:'testLiveConnection'},opts);
+ assert.equal((await call(s,{action:'status'},opts)).live.lastTestOk,true);
 });

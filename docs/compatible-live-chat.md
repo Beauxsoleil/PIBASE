@@ -1,68 +1,102 @@
-# Boudreaux: dormant compatible chat transport
+# Boudreaux: approved deployment configuration and live chat
 
-This is a generic Chat Completions-shaped transport based on publicly
-documented request/response conventions (public reference:
-https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
-It is **not** a verified integration with any particular military provider.
-No nonpublic endpoint, military model ID, or provider-specific specification
-is included in this public repository. No real API request has been made.
+The owner reports that the military provider administrator has authorized
+the Firebase-hosted credential usage. The deployment maintainer must use
+the authorized environment and verify the actual API contract and permitted
+data scope before enabling this code. No actual provider credential,
+nonpublic endpoint path, model ID, or restricted documentation is committed
+to this public repository. The generic transport is based on publicly
+documented Chat Completions-shaped conventions:
+https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
 
-## What the branch implements
+## Implementation
 
-- Production profile is intentionally null (functions/lib/live-profile.js).
-  The transport is unavailable and never accesses the secret with this profile.
-  The existing deployment flag and both app enable and independent capability
-  gates must also allow live operation.
-- Generic HTTPS, non-streaming, text-only requests; a server-owned exact URL,
-  model, credential mechanism and output cap; redirect refusal; bounded
-  response bytes and text; real abort signal; error sanitization; no fallbacks.
-  The generic module currently supports the standard Bearer mechanism and
-  max_tokens field. Confirm those conventions for the approved service before
-  use; providers may differ. Review network egress/DNS policy and retention.
-- Firebase server reads the existing secret only lazily at generation time,
-  never for status or mock requests. No new collection, IAM, or rule changes.
-- Distinct owner-only live test and fixed-topic routes. The existing mock
-  test and topic routes always remain mock. A successful independent live
-  test is required for fixed topics; disabling the integration/capability
-  or emergency stop invalidates that readiness.
-- Chat pane allows explicit choice of mock or live fixed topics only if
-  a live profile is approved, enabled and tested. No free-form user input,
-  conversation history, applicant records or mission statistics are sent.
-  Responses are rendered as plain text; no tools or database actions.
-- The generate route continues to reject arbitrary caller prompts. The general
-  transport can be reused after an approved free-form data flow is reviewed.
-  A key being active or an authorized workstation seeing the documentation
-  does not establish authorization for public-cloud use.
-- PWA static cache version v48. Legacy iPad, kiosk, SURVEY, and Firestore
-  rules unchanged.
+- The key remains the existing GENAI_MIL_API_KEY Firebase secret.
+- GENAI_MIL_PROFILE is a separate **private** JSON secret for the approved
+  deployment metadata. The function only reads it if the deployment's
+  GENAI_MIL_LIVE_ENABLED flag is true. A missing, empty, invalid or unapproved
+  profile fails closed. Only the exact owner-supplied host genai.mil may
+  receive the key, using HTTPS without redirects or caller-supplied URLs.
+- Compatible transport supports bearer authentication or a verified API-key
+  header, bounded non-streaming text, output limits, a real abort signal,
+  sanitized errors, and no provider fallback. Confirm the contract matches
+  the selected provider and model; the transport is not yet tested live.
+- The mock and live connection tests are independent. Master enable,
+  live capability enable, verified owner, deployment flag, profile validity,
+  and successful test of the current revision are needed for live routes.
+  Disabling or emergency stop invalidates readiness. Update the private
+  revision whenever profile or key changes to force a new test.
+- General conversation is an additional, separately approved capability.
+  It sends only a manually entered message and at most three recent complete
+  turns (total 3,000 characters; max 1,400 per message), after confirmation
+  of non-sensitive content. No app context, applicant records, notes,
+  mission statistics, file uploads, tools or database writes are attached.
+  Obvious-identifier checks are defense in depth, NOT a reliable PII/CUI
+  detector. Only enable if administrator permits free-form, non-sensitive
+  text from this host. No protected information may be entered.
+- Transcript is session-memory only; no prompt or response logging or
+  storage. Fixed topics remain independent. The old generate route is
+  still disabled. No kiosk/iPad/SURVEY or Firestore rule changes.
+- Unit tests use synthetic responses only; no real provider requests made.
+  Current cumulative usage counts remain nontransactional (rate counters
+  are transactional); review before higher-volume usage.
 
-## Before live operation
+## Private setup (authorized maintainer only)
 
-1. Have the military system owner/security authority confirm in writing
-   that the proposed hosting, API key handling, network path, provider
-   retention and intended data categories are authorized. If this Firebase
-   project is not authorized, use the approved environment instead. Do
-   not move credentials, controlled documentation or protected data into
-   public repositories or consumer collaboration services.
-2. Within an approved environment, have an authorized maintainer verify
-   the actual provider API contract and complete the server-owned profile.
-   Do not publish nonpublic configuration or documentation. Leave the
-   public branch's profile null. Match headers/schema and IAM/egress
-   requirements to the verified contract; the generic transport cannot
-   establish that contract itself.
-3. Review tests, runtime deployment, secret binding and service account.
-   The existing cumulative usage counters are nontransactional; review
-   before production load. Deploy only with owner approval.
-4. If all requirements are satisfied, enable the deployment gate, then the
-   master and live-topic capability switches. Run the independent live
-   connection test with its fixed synthetic message. Only if it succeeds
-   will the live topic mode become available. On failure, remain disabled
-   and investigate through approved channels; do not bypass restrictions.
-5. Separately review scope and design for unrestricted chat. No free-form
-   input or real applicant/mission context may be enabled by this branch.
+1. Verify the full actual Request URL (not the documentation page) and an
+   allowed model ID, exact authentication scheme/header, output-token field,
+   network requirements and permitted scope in the official portal. Do not
+   guess values from a sample. If the authorized service is on a different
+   host or uses a different protocol, separately review the adapter rather
+   than permitting arbitrary destinations or bypassing network restrictions.
+2. Set the separate JSON secret using the Firebase CLI **in the authorized
+   environment**, after verifying the Firebase project:
 
-The generic transport tests use only injected synthetic responses and a
-reserved invalid hostname; they perform no network requests. Run
-npm --prefix functions test, node --test tests/boudreaux.test.cjs, and
-node scripts/ai-credential-scan.mjs. Run the complete existing CI and real
-phone checks before merge or deployment.
+       firebase functions:secrets:set GENAI_MIL_PROFILE
+
+   For mock-only deployment enter exactly {}. For approved live deployment
+   enter a compact JSON object including the following fields. These are
+   placeholders, NOT the actual endpoints or model IDs:
+
+       {"approved":true,"revision":"v1","endpoint":"https://genai.mil/REPLACE_WITH_APPROVED_REQUEST_PATH","model":"REPLACE_WITH_APPROVED_MODEL_ID","auth":"bearer","tokenField":"max_tokens","maxOutputTokens":512,"allowFreeform":false}
+
+   If the approved API contract instead requires a raw API-key header,
+   use auth "api-key" and authHeader set to the verified name (e.g. x-api-key
+   only if the official contract specifies it). If the model expects
+   max_completion_tokens rather than max_tokens, choose that field.
+   The existing API key is NOT part of this JSON. No actual profile values,
+   credentials, command outputs containing them, or private documents
+   should be committed or shared in public PR comments.
+3. Set allowFreeform to true **only** if the authorized administrator also
+   confirms that this integration may accept manually entered general
+   non-sensitive conversational prompts. Hosting permission alone is not
+   permission for arbitrary data. Keep false otherwise. Change revision
+   whenever rotating the key or modifying profile/scope.
+4. Grant the existing dedicated gateway service account Secret Manager
+   secretAccessor on only the two required secrets; do not broaden project
+   or Firestore permissions. Ensure authorized egress and provider retention
+   policy. Bind the private profile at deployment; do not enable live access
+   merely through client-side controls.
+5. After owner review and merge, set the existing deployment boolean
+   GENAI_MIL_LIVE_ENABLED=true in approved local deployment configuration
+   (never commit the environment file) and deploy only the reviewed function:
+
+       firebase deploy --only functions:aiGateway
+
+   For mock-only deployment keep the flag false and provide {} in the
+   profile secret. A new deployment is necessary to take up secret revisions.
+6. On the owner phone: open AI integration settings, enable AI, enable live
+   topics, and use Test live connection (NOT the mock Test connection
+   button). Stop if the real test fails and investigate through approved
+   channels. Once the live test succeeds, select Live topics from the
+   Boudreaux Chat tab. If free-form scope was separately approved and
+   configured, also enable general chat and select General chat. Use only
+   synthetic/public, non-sensitive text in the first test.
+7. Verify role denial, rate limits, timeout, mode labels, settings, phone
+   layout/keyboard behavior, all CI and credential scans. Never enter
+   applicant information or military-sensitive data in general chat.
+
+## Verification
+
+Run npm --prefix functions test, node --test tests/boudreaux.test.cjs and
+node scripts/ai-credential-scan.mjs. All tests use synthetic fixtures.

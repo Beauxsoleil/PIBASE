@@ -39,10 +39,11 @@ test('client topic IDs match the server-owned catalog',()=>{
   assert.ok(core.references.every(r=>r.url.startsWith('https://')));
   assert.ok(core.templates.every(t=>t.text.includes('[')));
 });
-test('only fixed IDs reach the callable; no AI modules are loaded by kiosk or iPad',()=>{
+test('fixed IDs and explicitly confirmed chat use separate callables; kiosk and iPad load no AI modules',()=>{
   const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8');
   const bridge=read('boudreaux-gateway.js');
   assert.match(bridge,/gateway\(\{ action: 'boudreauxDemo', topic \}\)/);
+  assert.match(bridge,/gateway\(\{action:'boudreauxChat',message,history,confirmPublic:true\}\)/);
   assert.doesNotMatch(bridge,/localStorage|sessionStorage|applicants|boudreaux-data/);
   for(const file of ['display.html','ipad.html'])assert.doesNotMatch(read(file),/boudreaux-(core|gateway|mobile)\.js|ai-settings\.js/);
   assert.match(read('index.html'),/boudreaux-core\.js.*\n<script defer src="\.\/boudreaux-mobile\.js"/);

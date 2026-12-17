@@ -10,11 +10,11 @@ var reduce=!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: red
 var poses={idle:[0],talk:[1,0],salute:[5],think:[2],sleep:[11],celebrate:[6,10,6,10],walk:[8,9,8,9],point:[7],work:[3,4,3,4]};
 var current='idle',until=0,ticks=0,lastActivity=Date.now(),data={items:[],target:0,fiscalYear:null,active:0},panelOpen=false,tab='brief',host,sprite,panel,launcher;
 var core=window.PibaseBoudreauxCore;
-var aiStatus=window.__PIBASE_BOUDREAUX_STATUS__||{},chat=[],chatBusy=false,chatEpoch=0,chatMode='mock',chatError='',lastTopic=null,template=null,copyNotice='';
-function resetChat(){chatEpoch++;chat=[];chatBusy=false;chatError='';lastTopic=null;copyNotice='';}
+var aiStatus=window.__PIBASE_BOUDREAUX_STATUS__||{},chat=[],chatBusy=false,chatEpoch=0,chatMode='mock',chatError='',chatDraft='',chatAcknowledged=false,lastTopic=null,template=null,copyNotice='';
+function resetChat(){chatEpoch++;chat=[];chatBusy=false;chatError='';lastTopic=null;copyNotice='';chatDraft='';chatAcknowledged=false;}
 window.addEventListener('pibase:ai-owner',function(e){
   aiStatus=e.detail||{};
-  if(!aiStatus.verified||(chatMode==='live'?!aiStatus.liveReady:!aiStatus.demoEnabled)){resetChat();chatMode='mock';}
+  if(!aiStatus.verified||(chatMode==='conversation'?!aiStatus.freeformReady:chatMode==='live'?!aiStatus.liveReady:!aiStatus.demoEnabled)){resetChat();chatMode='mock';}
   if(!aiStatus.verified&&tab==='chat')tab='brief';
   if(panelOpen)renderPanel();
 });
@@ -22,7 +22,7 @@ function el(tag,cls,content){var n=document.createElement(tag);if(cls)n.classNam
 function play(name,duration){if(!poses[name])return;current=name;until=Date.now()+(duration||1800);ticks=0;frame(poses[name][0]);if(host){host.setAttribute('data-mood',name);if(name==='celebrate'&&!reduce){host.classList.remove('bd-pop');void host.offsetWidth;host.classList.add('bd-pop');}}}
 function frame(i){if(!sprite)return;sprite.style.backgroundPosition=(i%4*100/3)+'% '+(Math.floor(i/4)*50)+'%';}
 function onList(){return ['listScreen','leadsScreen'].some(function(id){var n=document.getElementById(id);return n&&!n.classList.contains('hidden');});}
-function renderVisibility(){var show=onList()&&!document.hidden&&!prefs.hidden&&window.innerWidth<800&&!document.querySelector('input:focus,textarea:focus,select:focus');host.hidden=!show;if(!show&&panelOpen)closePanel();}
+function renderVisibility(){var focused=document.querySelector('input:focus,textarea:focus,select:focus');var show=onList()&&!document.hidden&&!prefs.hidden&&window.innerWidth<800&&(!focused||host.contains(focused));host.hidden=!show;if(!show&&panelOpen)closePanel();}
 function closePanel(){panelOpen=false;panel.hidden=true;launcher.setAttribute('aria-expanded','false');host.classList.remove('bd-panel-open');}
 function openPanel(){panelOpen=true;panel.hidden=false;launcher.setAttribute('aria-expanded','true');host.classList.add('bd-panel-open');renderPanel();play('salute',1200);}
 function btn(label,action){var b=el('button','bd-btn',label);b.type='button';b.addEventListener('click',action);return b;}
@@ -34,7 +34,7 @@ function copyText(text){
   }else{copyNotice='Select the text manually to copy.';if(panelOpen)renderPanel();}
 }
 async function ask(topic,replace){
-  if(!aiStatus.verified||(chatMode==='live'?!aiStatus.liveReady:!aiStatus.demoEnabled)||chatBusy||!core||!core.topics.some(function(t){return t.id===topic.id;}))return;
+  if(!aiStatus.verified||(chatMode==='conversation'?!aiStatus.freeformReady:chatMode==='live'?!aiStatus.liveReady:!aiStatus.demoEnabled)||chatBusy||!core||!core.topics.some(function(t){return t.id===topic.id;}))return;
   chatBusy=true;chatError='';copyNotice='';lastTopic=topic;
   if(replace&&chat.length&&chat[chat.length-1].role==='assistant')chat.pop();
   else if(!replace||!chat.length||chat[chat.length-1].role!=='user')chat.push({role:'user',text:topic.label});
@@ -49,23 +49,54 @@ async function ask(topic,replace){
   }catch(e){if(epoch===chatEpoch){chatError=(mode==='live'?'Live topic unavailable.':'Demo unavailable.')+' Check the AI integration settings or connection.';play('idle',1000);}}
   finally{if(epoch===chatEpoch){chatBusy=false;if(panelOpen)renderPanel();}}
 }
+// Keep only complete recent turns within server limits. No PIBASE data object
+// is consulted. Long old turns are omitted, not silently transformed.
+function recentHistory(entries,prompt){
+  var result=[],budget=3000-prompt.length;
+  for(var i=entries.length-2;i>=0&&result.length<6;i-=2){
+    var u=entries[i],a=entries[i+1];
+    if(!u||!a||u.role!=='user'||a.role!=='assistant'||u.text.length>1400||a.text.length>1400||u.text.length+a.text.length>budget)break;
+    result.unshift({role:'user',content:u.text},{role:'assistant',content:a.text});
+    budget-=u.text.length+a.text.length;
+  }
+  return result;
+}
+async function sendConversation(){
+  var prompt=chatDraft.trim();
+  if(!aiStatus.verified||!aiStatus.freeformReady||!chatAcknowledged||chatBusy||!prompt||prompt.length>1400)return;
+  // If a previous send failed, keep its text in the draft for retry and do
+  // not include an incomplete prior turn in the next request.
+  if(chat.length&&chat[chat.length-1].role==='user')chat.pop();
+  var history=recentHistory(chat,prompt),epoch=chatEpoch;
+  chat=chat.slice(-10);chat.push({role:'user',text:prompt});chatDraft='';chatAcknowledged=false;chatBusy=true;chatError='';copyNotice='';
+  renderPanel();play('think',26000);
+  try{
+    var bridge=await import('./boudreaux-gateway.js');
+    if(epoch!==chatEpoch)return;
+    var answer=await bridge.requestConversation(prompt,history,true);
+    if(epoch!==chatEpoch)return;
+    chat.push({role:'assistant',text:answer});play('talk',2200);
+  }catch(e){if(epoch===chatEpoch){chatDraft=prompt;chatError='Message not sent or completed. Check the connection, size limits, and remove any identifiers.';play('idle',1000);}}
+  finally{if(epoch===chatEpoch){chatBusy=false;if(panelOpen)renderPanel();}}
+}
 function renderChat(body){
-  var isLive=chatMode==='live';
+  var isConversation=chatMode==='conversation',isLive=chatMode==='live'||isConversation;
   if(aiStatus.liveReady){
-    var modes=el('div','bd-controls');
-    ['mock','live'].forEach(function(mode){
-      var b=btn(mode==='live'?'Live topics':'Mock demo',function(){resetChat();chatMode=mode;renderPanel();});
+    var modes=el('div','bd-controls'),list=['mock','live'];if(aiStatus.freeformReady)list.push('conversation');
+    list.forEach(function(mode){
+      var b=btn(mode==='conversation'?'General chat':mode==='live'?'Live topics':'Mock demo',function(){resetChat();chatMode=mode;renderPanel();});
       b.setAttribute('aria-pressed',String(chatMode===mode));b.disabled=chatBusy;modes.appendChild(b);
     });body.appendChild(modes);
   }
-  body.appendChild(el('div','bd-status',isLive?'Live fixed-topic replies':aiStatus.demoEnabled?'Mock demonstration':'Demo disabled'));
-  body.appendChild(line(isLive?'Only fixed generic prompts are sent. Applicant and mission information and conversation history stay out of the request.':'Fixed, non-sensitive topics only. No applicant or mission data is sent; replies are simulated, not live AI responses.'));
+  body.appendChild(el('div','bd-status',isConversation?'Live general chat':isLive?'Live fixed-topic replies':aiStatus.demoEnabled?'Mock demonstration':'Demo disabled'));
+  body.appendChild(line(isConversation?'Enter only approved non-sensitive text. Do not include applicant names, contact information, medical/legal information, military-sensitive details or CUI. Recent chat turns may be sent; no pipeline data is attached.':isLive?'Only fixed generic prompts are sent. Applicant and mission information and conversation history stay out of the request.':'Fixed, non-sensitive topics only. No applicant or mission data is sent; replies are simulated, not live AI responses.'));
   if(!aiStatus.liveAvailable)body.appendChild(line('Live provider is not configured or authorized.'));
   else if(!aiStatus.liveReady)body.appendChild(btn('Configure and test live topics',function(){navigate('ai-settings');}));
+  else if(!aiStatus.freeformReady)body.appendChild(line('General chat requires separate approval and enablement.'));
   if(!isLive&&!aiStatus.demoAvailable){body.appendChild(line('The Boudreaux demo has not been deployed to Firebase yet.'));return;}
-  if(isLive?!aiStatus.liveReady:!aiStatus.demoEnabled){body.appendChild(btn('Open AI integration settings',function(){navigate('ai-settings');}));return;}
+  if(isConversation?!aiStatus.freeformReady:isLive?!aiStatus.liveReady:!aiStatus.demoEnabled){body.appendChild(btn('Open AI integration settings',function(){navigate('ai-settings');}));return;}
   var transcript=el('div','bd-chat');transcript.setAttribute('role','log');transcript.setAttribute('aria-live','polite');
-  if(!chat.length)transcript.appendChild(el('div','bd-bubble bd-assistant','Ready when you are. Pick a topic or open Briefing for your local workload.'));
+  if(!chat.length)transcript.appendChild(el('div','bd-bubble bd-assistant',isConversation?'Ready when you are. Ask a general non-sensitive question.':'Ready when you are. Pick a topic or open Briefing for your local workload.'));
   chat.forEach(function(msg){
     var bubble=el('div','bd-bubble '+(msg.role==='user'?'bd-user':'bd-assistant'));
     bubble.appendChild(el('small','',msg.role==='user'?'You':isLive?'Boudreaux · live':'Boudreaux · mock'));
@@ -76,9 +107,20 @@ function renderChat(body){
   if(chatBusy)transcript.appendChild(line('Boudreaux is thinking…'));
   body.appendChild(transcript);
   if(chatError){var error=line(chatError);error.setAttribute('role','alert');body.appendChild(error);}
-  core.topics.forEach(function(topic){var b=btn(topic.label,function(){ask(topic,false);});b.disabled=chatBusy;body.appendChild(b);});
+  if(isConversation){
+    var form=el('form','bd-chat-form'),label=el('label','bd-copy'),check=el('input');
+    check.type='checkbox';check.checked=chatAcknowledged;check.disabled=chatBusy;
+    label.appendChild(check);label.appendChild(document.createTextNode(' I confirm this message and recent history contain only approved non-sensitive information.'));
+    form.appendChild(label);
+    var input=el('textarea','bd-chat-input');input.rows=3;input.maxLength=1400;input.value=chatDraft;input.disabled=chatBusy;input.placeholder='Ask Boudreaux…';input.setAttribute('aria-label','Your non-sensitive message');form.appendChild(input);
+    var send=el('button','bd-btn','Send');send.type='submit';send.disabled=chatBusy||!chatAcknowledged||!chatDraft.trim();
+    check.addEventListener('change',function(){chatAcknowledged=check.checked;send.disabled=chatBusy||!chatAcknowledged||!chatDraft.trim();});
+    input.addEventListener('input',function(){chatDraft=input.value;send.disabled=chatBusy||!chatAcknowledged||!chatDraft.trim();});
+    form.addEventListener('submit',function(e){e.preventDefault();sendConversation();});
+    form.appendChild(send);body.appendChild(form);
+  }else core.topics.forEach(function(topic){var b=btn(topic.label,function(){ask(topic,false);});b.disabled=chatBusy;body.appendChild(b);});
   var controls=el('div','bd-controls');
-  if(lastTopic){var retry=btn(chatError?'Retry':'Regenerate',function(){ask(lastTopic,true);});retry.disabled=chatBusy;controls.appendChild(retry);}
+  if(!isConversation&&lastTopic){var retry=btn(chatError?'Retry':'Regenerate',function(){ask(lastTopic,true);});retry.disabled=chatBusy;controls.appendChild(retry);}
   controls.appendChild(btn('Clear conversation',function(){resetChat();play('idle',1000);renderPanel();}));
   body.appendChild(controls);
   if(copyNotice)body.appendChild(line(copyNotice));
@@ -187,7 +229,7 @@ var css=el('style');css.textContent=
 '@keyframes bd-celebrate{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-11px) rotate(7deg)}}'+
 '@media(prefers-reduced-motion:reduce){#boudreauxMobileSprite{animation:none!important;transition:none!important}}'+
 '#boudreauxPanel{position:fixed;bottom:calc(108px + env(safe-area-inset-bottom,0px));left:10px;width:min(330px,calc(100vw - 20px));box-sizing:border-box;max-height:min(65dvh,510px);overflow:auto;background:#17231d;color:#f2f2e8;border:1px solid #806e4a;border-radius:12px;padding:14px;box-shadow:0 10px 40px #0009;font:13px/1.5 system-ui,sans-serif;user-select:text}'+
-'.bd-status{color:#dfbf7b;font-weight:700;font-size:11px;letter-spacing:.035em}.bd-chat{display:grid;gap:9px}.bd-bubble{padding:10px;border:1px solid #50604e;border-radius:9px;max-width:95%;white-space:pre-wrap;overflow-wrap:anywhere}.bd-assistant{background:#24342a;justify-self:start}.bd-user{background:#3d422c;justify-self:end}.bd-bubble small{display:block;color:#dfbf7b;margin-bottom:5px}.bd-message{white-space:pre-wrap}.bd-small{margin-top:7px;padding:4px 8px;font-size:11px}.bd-controls{display:flex;flex-wrap:wrap;gap:5px}.bd-btn:disabled{opacity:.5;cursor:default}.bd-template{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:#24342a;padding:10px;border-radius:8px;margin:0}.bd-progress{width:100%;accent-color:#dfbf7b}.bd-body a.bd-btn{text-decoration:none}'+
+'.bd-chat-form{display:grid;gap:7px}.bd-chat-input{box-sizing:border-box;width:100%;min-height:64px;resize:vertical;padding:9px;border:1px solid #50604e;border-radius:7px;color:#f2f2e8;background:#24342a;font:inherit}.bd-chat-form label{display:block}.bd-chat-form input[type=checkbox]{vertical-align:middle}.bd-status{color:#dfbf7b;font-weight:700;font-size:11px;letter-spacing:.035em}.bd-chat{display:grid;gap:9px}.bd-bubble{padding:10px;border:1px solid #50604e;border-radius:9px;max-width:95%;white-space:pre-wrap;overflow-wrap:anywhere}.bd-assistant{background:#24342a;justify-self:start}.bd-user{background:#3d422c;justify-self:end}.bd-bubble small{display:block;color:#dfbf7b;margin-bottom:5px}.bd-message{white-space:pre-wrap}.bd-small{margin-top:7px;padding:4px 8px;font-size:11px}.bd-controls{display:flex;flex-wrap:wrap;gap:5px}.bd-btn:disabled{opacity:.5;cursor:default}.bd-template{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:#24342a;padding:10px;border-radius:8px;margin:0}.bd-progress{width:100%;accent-color:#dfbf7b}.bd-body a.bd-btn{text-decoration:none}'+
 '.bd-right #boudreauxPanel{left:auto;right:10px}#boudreauxPanel{overflow-wrap:anywhere;overscroll-behavior:contain}.bd-head,.bd-row{display:flex;justify-content:space-between;align-items:center;gap:8px}.bd-head{font-size:16px;color:#dfbf7b}.bd-tabs{display:flex;gap:5px;margin:12px 0}.bd-btn{background:#2b3a30;color:#f2f2e8;border:1px solid #50604e;border-radius:6px;padding:9px 10px;font:inherit;cursor:pointer;text-align:left}.bd-btn:focus-visible,#boudreauxLaunch:focus-visible{outline:2px solid #dfbf7b}.bd-tabs .bd-btn{flex:1;text-align:center;font-size:11px;padding:8px 4px}.bd-tabs [aria-pressed=true]{border-color:#dfbf7b;color:#dfbf7b}.bd-body{display:grid;gap:8px}.bd-copy{margin:3px 0;color:#c8d1c6}.bd-row{border-bottom:1px solid #3c4b40;padding:7px 0}.bd-sub{font-size:12px;color:#dfbf7b;margin:8px 0 0}.bd-item{width:100%;font-size:12px}.bd-body>.bd-btn{width:100%}'+
 '#boudreauxRestore{position:fixed;bottom:calc(10px + env(safe-area-inset-bottom,0px));left:8px;z-index:44;border:1px solid #806e4a;border-radius:6px;background:#17231d;color:#dfbf7b;padding:6px 9px;font:11px system-ui}'+
 '@media(min-width:800px){#boudreauxMobile,#boudreauxRestore{display:none!important}}@media print{#boudreauxMobile,#boudreauxRestore{display:none!important}}';

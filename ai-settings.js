@@ -24,6 +24,8 @@ function publishOwner(status) {
     demoEnabled: !!(status?.enabled && !status?.killSwitch && capability?.enabled),
     liveAvailable: status?.live?.available === true,
     liveReady: status?.live?.enabled === true && status?.live?.lastTestOk === true,
+    freeformAvailable:status?.live?.freeformAvailable===true,
+    freeformReady: status?.live?.freeformEnabled===true && status?.live?.lastTestOk===true,
   });
   window.__PIBASE_BOUDREAUX_STATUS__ = value;
   window.dispatchEvent(new CustomEvent('pibase:ai-owner', { detail: value }));
@@ -65,6 +67,7 @@ function render(body, status, message) {
     ['Emergency kill switch', status.killSwitch ? 'ON' : 'Off'],
     ['Live provider', !status.live?.available ? 'Not authorized/configured' : status.live.enabled ? 'Enabled' : 'Disabled'],
     ['Live connection test', status.live?.lastTestOk === true ? 'Passed' : status.live?.lastTestOk === false ? 'Failed' : 'Not tested'],
+    ['General chat',status.live?.freeformAvailable!==true?'Not approved/configured':status.live.freeformEnabled?'Enabled':'Disabled'],
     ['Usage', `${status.usage.totalRequests} requests · ${status.usage.totalTests} tests`],
     ['Limits', `${status.limits.perMinute}/min · ${status.limits.perDay}/day · ${status.limits.maxPromptChars} chars max`],
   ];
@@ -104,6 +107,12 @@ function render(body, status, message) {
     liveTest.disabled = !status.live.enabled;
     liveTest.addEventListener('click', () => act(body,{action:'testLiveConnection'},'Live connection test passed.'));
     actions.append(liveToggle,liveTest);
+    if(status.live.freeformAvailable===true){
+      const general=el('button','btn btn-secondary',status.capabilities?.boudreaux_chat?.enabled?'Disable general chat':'Enable general chat');
+      general.type='button';
+      general.addEventListener('click',()=>act(body,{action:'setCapability',capability:'boudreaux_chat',enabled:!status.capabilities?.boudreaux_chat?.enabled}));
+      actions.append(general);
+    }
   }
   const note = el('div', null, message || '');
   note.style.cssText = 'font-size:.72rem;color:var(--teal);min-height:1em;';
