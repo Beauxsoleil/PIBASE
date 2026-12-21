@@ -45,7 +45,8 @@ async function ask(topic,replace){
     if(epoch!==chatEpoch)return;
     var answer=await (mode==='live'?bridge.requestLiveTopic(topic.id):bridge.requestDemo(topic.id));
     if(epoch!==chatEpoch)return;
-    chat.push({role:'assistant',text:answer});play('talk',2200);
+    if(typeof answer==='string')answer={text:answer,truncated:false};
+    chat.push({role:'assistant',text:answer.text,truncated:answer.truncated===true});play('talk',2200);
   }catch(e){if(epoch===chatEpoch){chatError=(mode==='live'?'Live topic unavailable.':'Demo unavailable.')+' Check the AI integration settings or connection.';play('idle',1000);}}
   finally{if(epoch===chatEpoch){chatBusy=false;if(panelOpen)renderPanel();}}
 }
@@ -75,7 +76,7 @@ async function sendConversation(){
     if(epoch!==chatEpoch)return;
     var answer=await bridge.requestConversation(prompt,history,true);
     if(epoch!==chatEpoch)return;
-    chat.push({role:'assistant',text:answer});play('talk',2200);
+    chat.push({role:'assistant',text:answer.text,truncated:answer.truncated===true});play('talk',2200);
   }catch(e){if(epoch===chatEpoch){chatDraft=prompt;chatError='Message not sent or completed. Check the connection, size limits, and remove any identifiers.';play('idle',1000);}}
   finally{if(epoch===chatEpoch){chatBusy=false;if(panelOpen)renderPanel();}}
 }
@@ -101,6 +102,7 @@ function renderChat(body){
     var bubble=el('div','bd-bubble '+(msg.role==='user'?'bd-user':'bd-assistant'));
     bubble.appendChild(el('small','',msg.role==='user'?'You':isLive?'Boudreaux · live':'Boudreaux · mock'));
     bubble.appendChild(el('div','bd-message',msg.text));
+    if(msg.role==='assistant'&&msg.truncated)bubble.appendChild(el('p','bd-copy','Reply was cut off. Try the topic again.'));
     if(msg.role==='assistant'){var copy=btn('Copy',function(){copyText(msg.text);});copy.className+=' bd-small';bubble.appendChild(copy);}
     transcript.appendChild(bubble);
   });

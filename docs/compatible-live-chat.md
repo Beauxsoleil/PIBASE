@@ -63,7 +63,7 @@ https://developers.openai.com/api/reference/resources/chat/subresources/completi
    enter a compact JSON object including the following fields. These are
    placeholders, NOT the actual endpoints or model IDs:
 
-       {"approved":true,"revision":"v1","endpoint":"https://REPLACE_WITH_CONFIRMED_HOST/REPLACE_WITH_CONFIRMED_PATH","model":"REPLACE_WITH_APPROVED_MODEL_ID","auth":"bearer","tokenField":"max_tokens","maxOutputTokens":512,"allowFreeform":false}
+       {"approved":true,"revision":"v1","endpoint":"https://REPLACE_WITH_CONFIRMED_HOST/REPLACE_WITH_CONFIRMED_PATH","model":"REPLACE_WITH_APPROVED_MODEL_ID","auth":"bearer","tokenField":"max_tokens","maxOutputTokens":2048,"allowFreeform":false}
 
    If the approved API contract instead requires a raw API-key header,
    use auth "api-key" and authHeader set to the verified name (e.g. x-api-key
@@ -75,7 +75,10 @@ https://developers.openai.com/api/reference/resources/chat/subresources/completi
 3. Keep allowFreeform false. General Chat is off: the gateway forces
    free-form off regardless of the profile value, and no applicant, mission,
    or other recruiting data is ever attached. Change revision whenever
-   rotating the key or modifying profile/scope.
+   rotating the key or modifying profile/scope. maxOutputTokens must be
+   an integer 1-8192; reasoning models may spend part of the budget before
+   visible text, so 2048 or more is recommended. A provider finish_reason
+   of length surfaces only as a sanitized truncated flag in the UI.
 4. Grant the existing dedicated gateway service account Secret Manager
    secretAccessor on only the two required secrets; do not broaden project
    or Firestore permissions. Ensure authorized egress and provider retention

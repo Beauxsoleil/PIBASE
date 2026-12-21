@@ -24,7 +24,7 @@ function validateProfile(profile) {
       (profile.auth === 'bearer' && profile.authHeader && (typeof profile.authHeader!=='string'||profile.authHeader.toLowerCase() !== 'authorization')) ||
       (profile.tokenField && !['max_tokens','max_completion_tokens'].includes(profile.tokenField)) ||
       !Number.isSafeInteger(profile.maxOutputTokens) ||
-      profile.maxOutputTokens < 1 || profile.maxOutputTokens > 2048) return null;
+      profile.maxOutputTokens < 1 || profile.maxOutputTokens > 8192) return null;
   try {
     const url = new URL(profile.endpoint);
     // No userinfo, IP literals, localhost, custom ports, queries, or redirects.
@@ -116,7 +116,8 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
           choice?.message?.tool_calls?.length || choice?.message?.function_call) {
         throw fail('unavailable', 'AI provider returned an unsupported reply.');
       }
-      return {text:reply,model:checked.model,mock:false};
+      // Sanitized truncation flag only; finish_reason/content are never logged.
+      return {text:reply,model:checked.model,mock:false,truncated:choice?.finish_reason==='length'};
     } catch (err) {
       if (abort.signal.aborted) throw fail('deadline-exceeded', 'AI provider request timed out.');
       if (err instanceof ChatTransportError) throw err;
