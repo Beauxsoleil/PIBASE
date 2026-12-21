@@ -413,7 +413,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
         }
         await store.saveConfig({usage});
         // Do not return private profile metadata (including model ID) to clients.
-        return {text:result.text,model:'live',mock:false};
+        return {text:result.text,model:'live',mock:false,truncated:result.truncated===true};
       }
 
       case 'generate':

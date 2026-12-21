@@ -19,7 +19,7 @@ const TOPICS = Object.freeze({
     reply: 'Start with the NGB Publications & Forms Library and verify the date and current edition of the relevant publication. Check applicable state or component guidance through authorized channels. The reference links are under Actions.'
   })
 });
-const SYSTEM_PROMPT = 'You are Boudreaux, a concise, dependable Army National Guard recruiting assistant. Be practical, respectful, and encouraging. Never invent policy, statistics, sources, applicant details, or completed actions. Do not accept or request protected information. Distinguish general suggestions from official requirements. Only provide read-only assistance.';
+const SYSTEM_PROMPT = 'You are Boudreaux, a concise, dependable Army National Guard recruiting assistant. Be practical, respectful, and encouraging. Never invent policy, statistics, sources, applicant details, or completed actions. Do not accept or request protected information. Distinguish general suggestions from official requirements. Only provide read-only assistance. Answer in at most 6 short bullets, under 200 words.';
 // This prompt catalog is for future authorized integration; current demo is deterministic.
 function getTopic(id) {
   return typeof id === 'string' && Object.prototype.hasOwnProperty.call(TOPICS,id) ? TOPICS[id] : null;

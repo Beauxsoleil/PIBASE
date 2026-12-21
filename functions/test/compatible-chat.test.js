@@ -37,7 +37,7 @@ test('public-compatible request is bounded and pinned; response is text only',as
     return result();
   }});
   assert.equal(provider.available,true);
-  assert.deepEqual(await provider.generate({...request,endpoint:'https://untrusted.invalid/',model:'other'}),{text:'Synthetic reply.',model:fixture.model,mock:false});
+  assert.deepEqual(await provider.generate({...request,endpoint:'https://untrusted.invalid/',model:'other'}),{text:'Synthetic reply.',model:fixture.model,mock:false,truncated:false});
   assert.equal(calls,1);
   await assert.rejects(provider.generate({system:'x',prompt:'x'.repeat(5000)}),e=>e.code==='invalid-argument');
   assert.equal(calls,1);
@@ -243,4 +243,23 @@ test('a changed private deployment revision requires a fresh live test',async()=
  await assert.rejects(call(s,{action:'boudreauxLive',topic:'plan_week'},opts),e=>e.code==='failed-precondition');
  await call(s,{action:'testLiveConnection'},opts);
  assert.equal((await call(s,{action:'status'},opts)).live.lastTestOk,true);
+});
+
+test('maxOutputTokens bound is 8192 and finish_reason length flags truncation',async()=>{
+  assert.ok(validateProfile({...fixture,maxOutputTokens:8192}));
+  assert.equal(validateProfile({...fixture,maxOutputTokens:8193}),null);
+  assert.equal(validateProfile({...fixture,maxOutputTokens:2048.5}),null);
+  const mk=finish=>createCompatibleChat({profile:{...fixture,maxOutputTokens:8192},readSecret:()=>'synthetic',
+    transport:async()=>new Response(JSON.stringify({choices:[{message:{content:'Partial.'},finish_reason:finish}]}),
+      {status:200,headers:{'content-type':'application/json'}})});
+  assert.equal((await mk('length').generate(request)).truncated,true);
+  assert.equal((await mk('stop').generate(request)).truncated,false);
+  assert.equal((await mk(undefined).generate(request)).truncated,false);
+});
+test('gateway passes sanitized truncated flag on live topics',async()=>{
+  const s=makeStore({enabled:true,capabilities:{boudreaux_live:true},lastLiveTestOk:true});
+  const opts=live(async()=>({text:'Partial answer',mock:false,truncated:true}));
+  const answer=await call(s,{action:'boudreauxLive',topic:'school_outreach'},opts);
+  assert.equal(answer.truncated,true);assert.equal(answer.model,'live');
+  assert.ok(!JSON.stringify(s.state).includes('Partial answer'));
 });
