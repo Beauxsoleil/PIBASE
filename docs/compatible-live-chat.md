@@ -18,17 +18,14 @@ https://developers.openai.com/api/reference/resources/chat/subresources/completi
   profile fails closed. Only the exact server-pinned host AND exact
   server-pinned path (`APPROVED_HOST`/`APPROVED_PATH` in
   `functions/lib/live-profile.js`) may receive the key, using HTTPS without
-  redirects or caller-supplied URLs, models, or auth headers. Both pins are
-  currently `null` pending owner confirmation of the exact endpoint for his
-  key's environment, so every live profile fails closed even if the profile
-  secret is set and the live flag is on. The provider Quick Start shows a
-  separate API subdomain with Bearer auth and `max_tokens`, but its example
-  URL and model are not proof of what the owner's key may use; do not pin
-  them without that confirmation.
+  redirects or caller-supplied URLs, models, or auth headers. The owner
+  confirmed 2026-12-21 the exact endpoint host/path pinned in code and that
+  Firebase project pi-base-a3a09 may call it for fixed, non-sensitive topics
+  only. The model and profile JSON remain only in Secret Manager.
 - Compatible transport supports bearer authentication or a verified API-key
   header, bounded non-streaming text, output limits, a real abort signal,
   sanitized errors, and no provider fallback. Confirm the contract matches
-  the selected provider and model; the transport is not yet tested live.
+  the selected provider and model; the transport is verified only by the owner-run Test live connection; a mock pass does not count.
 - The mock and live connection tests are independent. Master enable,
   live capability enable, verified owner, deployment flag, profile validity,
   and successful test of the current revision are needed for live routes.
@@ -92,13 +89,12 @@ https://developers.openai.com/api/reference/resources/chat/subresources/completi
 
    For mock-only deployment keep the flag false and provide {} in the
    profile secret. A new deployment is necessary to take up secret revisions.
-6. On the owner phone: open AI integration settings, enable AI, enable live
+6. On the owner phone: open AI Integration settings, enable AI, enable live
    topics, and use Test live connection (NOT the mock Test connection
-   button). Stop if the real test fails and investigate through approved
-   channels. Once the live test succeeds, select Live topics from the
-   Boudreaux Chat tab. If free-form scope was separately approved and
-   configured, also enable general chat and select General chat. Use only
-   synthetic/public, non-sensitive text in the first test.
+   button). Stop if the real test fails, keep live topics unavailable, and
+   investigate through approved channels. General Chat stays off. Once the
+   live test succeeds, select Live topics from the Boudreaux Chat tab. Use
+   only fixed, non-sensitive topics.
 7. Verify role denial, rate limits, timeout, mode labels, settings, phone
    layout/keyboard behavior, all CI and credential scans. Never enter
    applicant information or military-sensitive data in general chat.

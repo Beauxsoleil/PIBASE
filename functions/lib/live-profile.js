@@ -3,17 +3,13 @@
 // Deployment configuration only; no actual endpoint, header name, model ID or
 // credential is published here. Do not accept client or Firestore destinations.
 //
-// PENDING OWNER CONFIRMATION: the provider Quick Start shows a separate API
-// subdomain with Bearer auth and max_tokens, but its example URL/model are not
-// proof of what the owner's key or deployment may use. Until the owner confirms
-// the exact endpoint host AND path for his key's environment (and that this
-// Firebase project may call it for fixed, non-sensitive topics), both pins stay
-// null and every live profile fails closed, even if GENAI_MIL_PROFILE is set
-// and GENAI_MIL_LIVE_ENABLED=true. To go live, a reviewed change sets these two
-// constants to the single confirmed host and path. No wildcards, no subdomains
+// Owner confirmed 2026-12-21 the exact endpoint host AND path for his key's
+// environment and that Firebase project pi-base-a3a09 may call it for fixed,
+// non-sensitive topics only. The model and profile JSON stay in Secret
+// Manager; only this host/path pin is in code. No wildcards, no subdomains
 // beyond the pinned host, no alternate paths.
-const APPROVED_HOST = null;
-const APPROVED_PATH = null;
+const APPROVED_HOST = 'api.genai.mil';
+const APPROVED_PATH = '/v1/chat/completions';
 
 function isValidPin(pin) {
   return Boolean(pin) &&

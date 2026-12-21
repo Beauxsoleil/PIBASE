@@ -120,15 +120,29 @@ test('live failure invalidates live test and never emits mock status; kill and r
   assert.equal(calls,1);
 });
 
-test('private profile fails closed until exact host+path pin is confirmed',()=>{
+test('production pin is the owner-confirmed exact host and path',()=>{
   const {readLiveProfile,APPROVED_HOST,APPROVED_PATH}=require('../lib/live-profile');
-  // Production pins are pending owner confirmation: nothing validates, not
-  // even a well-formed profile on the previously pinned apex host.
-  assert.equal(APPROVED_HOST,null);
-  assert.equal(APPROVED_PATH,null);
-  const sample={...fixture,endpoint:'https://api.synthetic.invalid/v1/chat',allowFreeform:false,revision:'test-1'};
-  assert.equal(readLiveProfile(JSON.stringify(sample)),null);
-  assert.equal(readLiveProfile(JSON.stringify({...sample,endpoint:'https://genai.mil/chat'})),null);
+  assert.equal(APPROVED_HOST,'api.genai.mil');
+  assert.equal(APPROVED_PATH,'/v1/chat/completions');
+  const sample={...fixture,endpoint:'https://api.genai.mil/v1/chat/completions',allowFreeform:false,revision:'test-1'};
+  assert.deepEqual(readLiveProfile(JSON.stringify(sample)),sample);
+  for(const endpoint of [
+    'https://genai.mil/v1/chat/completions',
+    'https://api.genai.mil.evil.invalid/v1/chat/completions',
+    'https://evilapi.genai.mil/v1/chat/completions',
+    'https://sub.api.genai.mil/v1/chat/completions',
+    'https://api.genai.mil/v1/chat',
+    'https://api.genai.mil/v1/chat/completions/',
+    'https://api.genai.mil/v1/chat/completions/extra',
+    'https://api.genai.mil:443/v1/chat/completions',
+    'https://user:pass@api.genai.mil/v1/chat/completions',
+    'http://api.genai.mil/v1/chat/completions',
+    'https://api.genai.mil/v1/chat/completions?a=b',
+    'https://api.genai.mil/v1/chat/completions#x'
+  ]){
+    assert.equal(readLiveProfile(JSON.stringify({...sample,endpoint})),null,endpoint);
+  }
+  assert.equal(readLiveProfile(JSON.stringify({...sample,allowFreeform:true})).allowFreeform,false);
   assert.equal(readLiveProfile('{}'),null);
 });
 test('with a synthetic pin, only the exact host and exact path pass',()=>{
