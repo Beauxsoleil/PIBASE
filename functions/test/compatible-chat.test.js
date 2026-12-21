@@ -120,15 +120,58 @@ test('live failure invalidates live test and never emits mock status; kill and r
   assert.equal(calls,1);
 });
 
-test('private profile accepts only exact approved public hostname and known keys',()=>{
-  const {readLiveProfile}=require('../lib/live-profile');
-  const sample={...fixture,endpoint:'https://genai.mil/synthetic-test-only',allowFreeform:false,revision:'test-1'};
-  assert.deepEqual(readLiveProfile(JSON.stringify(sample)),sample);
-  for(const endpoint of ['https://genai.mil.example.invalid/synthetic-test-only','https://example.invalid/synthetic-test-only','https://genai.mil@evil.invalid/chat','http://genai.mil/chat','https://genai.mil/chat?a=b']){
-    assert.equal(readLiveProfile(JSON.stringify({...sample,endpoint})),null);
-  }
-  assert.equal(readLiveProfile(JSON.stringify({...sample,extra:'secret'})),null);
+test('private profile fails closed until exact host+path pin is confirmed',()=>{
+  const {readLiveProfile,APPROVED_HOST,APPROVED_PATH}=require('../lib/live-profile');
+  // Production pins are pending owner confirmation: nothing validates, not
+  // even a well-formed profile on the previously pinned apex host.
+  assert.equal(APPROVED_HOST,null);
+  assert.equal(APPROVED_PATH,null);
+  const sample={...fixture,endpoint:'https://api.synthetic.invalid/v1/chat',allowFreeform:false,revision:'test-1'};
+  assert.equal(readLiveProfile(JSON.stringify(sample)),null);
+  assert.equal(readLiveProfile(JSON.stringify({...sample,endpoint:'https://genai.mil/chat'})),null);
   assert.equal(readLiveProfile('{}'),null);
+});
+test('with a synthetic pin, only the exact host and exact path pass',()=>{
+  const {readLiveProfile}=require('../lib/live-profile');
+  const pin={host:'api.synthetic.invalid',path:'/v1/chat'};
+  const sample={...fixture,endpoint:'https://api.synthetic.invalid/v1/chat',allowFreeform:false,revision:'test-1'};
+  assert.deepEqual(readLiveProfile(JSON.stringify(sample),pin),sample);
+  for(const endpoint of [
+    'https://api.synthetic.invalid.evil.invalid/v1/chat', // lookalike suffix host
+    'https://evilapi.synthetic.invalid/v1/chat',          // lookalike prefix host
+    'https://sub.api.synthetic.invalid/v1/chat',          // subdomain of pinned host
+    'https://synthetic.invalid/v1/chat',                  // parent domain
+    'https://api.synthetic.invalid/v1/other',             // unexpected path
+    'https://api.synthetic.invalid/v1/chat/extra',        // path extension
+    'https://api.synthetic.invalid/v1/chat/',             // trailing slash
+    'https://api.synthetic.invalid//v1/chat',             // doubled slash
+    'https://api.synthetic.invalid/V1/chat',              // case-changed path
+    'https://api.synthetic.invalid@evil.invalid/v1/chat', // userinfo trick
+    'https://user:pass@api.synthetic.invalid/v1/chat',    // userinfo
+    'https://api.synthetic.invalid:443/v1/chat',          // explicit port
+    'http://api.synthetic.invalid/v1/chat',               // plain HTTP
+    'https://api.synthetic.invalid/v1/chat?a=b',          // query
+    'https://api.synthetic.invalid/v1/chat#x'             // fragment
+  ]){
+    assert.equal(readLiveProfile(JSON.stringify({...sample,endpoint}),pin),null,endpoint);
+  }
+  assert.equal(readLiveProfile(JSON.stringify({...sample,extra:'secret'}),pin),null);
+  // General Chat stays off even if a profile asks for free-form.
+  assert.equal(readLiveProfile(JSON.stringify({...sample,allowFreeform:true}),pin).allowFreeform,false);
+  // Malformed pins never validate.
+  for(const badPin of [null,{},{host:'*.synthetic.invalid',path:'/v1/chat'},{host:'api.synthetic.invalid',path:'/'},{host:'api.synthetic.invalid',path:'v1/chat'}]){
+    assert.equal(readLiveProfile(JSON.stringify(sample),badPin),null);
+  }
+});
+test('redirects are refused, never followed to another destination',async()=>{
+  let seenRedirect;
+  const provider=createCompatibleChat({profile:fixture,readSecret:()=>'synthetic',transport:async(_url,opts)=>{
+    seenRedirect=opts.redirect;
+    // Simulate fetch with redirect:'error' meeting a 3xx response.
+    throw new TypeError('fetch failed: unexpected redirect');
+  }});
+  await assert.rejects(provider.generate(request),e=>e.code==='unavailable');
+  assert.equal(seenRedirect,'error');
 });
 test('reviewed raw key header, token field and bounded conversation history are supported',async()=>{
   const profile={...fixture,auth:'api-key',authHeader:'x-api-key',allowFreeform:true,tokenField:'max_completion_tokens'};
