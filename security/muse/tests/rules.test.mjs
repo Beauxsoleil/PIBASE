@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import assert from 'node:assert';
 import { before, after, beforeEach, test } from 'node:test';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
-import { doc, getDoc, getDocs, collection, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
+import { getCountFromServer, limit, query, doc, getDoc, getDocs, collection, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 
 let env;
 before(async () => {
@@ -617,4 +617,13 @@ test('event and result notes live in reader-only subcollections, never in kiosk-
   // Only the three note fields are allowed, and text must be a string.
   await assertFails(setDoc(doc(muse, 'events/e1/notes/bad'), { ...note, extra: 1 }));
   await assertFails(setDoc(doc(muse, 'events/e1/notes/bad2'), { text: 42, updatedAt: serverTimestamp(), updatedBy: 'muse' }));
+});
+
+test('scanner owner preflight rejects unscoped counts for other roles', async () => {
+  const probe = client => getCountFromServer(query(collection(client,'recruiterMappings'),limit(1)));
+  await assertSucceeds(probe(db('owner')));
+  for (const uid of ['muse','readonly','reviewer1','kiosk','disabled','sync','unknown'])
+    await assertFails(probe(db(uid)));
+  await assertFails(probe(db('owner','anonymous')));
+  await assertFails(probe(env.unauthenticatedContext().firestore()));
 });

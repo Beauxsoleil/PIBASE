@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pibase-app-v48';
+const CACHE_NAME = 'pibase-app-v49';
 const scopeUrl = path => new URL(path, self.registration.scope).href;
 
 const APP_SHELL = [
@@ -12,6 +12,8 @@ const APP_SHELL = [
   'styles.css',
   'firebase-config.js',
   'pibase-util.js',
+  'scanner/fields.js',
+  'scanner/scan.js',
   'stripes-for-skills.js',
   'events-ui.js',
   'appointment-reminder.js',
@@ -132,6 +134,14 @@ self.addEventListener('fetch', event => {
   }
 
   if (url.origin !== self.location.origin) return;
+
+  // On-demand offline OCR. No variable paths, blob URLs or card content.
+  if (['scanner/fields.js','scanner/scan.js','scanner/worker.js','scanner/ocr-v1/tesseract-core-lstm.js',
+       'scanner/ocr-v1/tesseract-core-lstm.wasm','scanner/ocr-v1/eng.traineddata']
+       .some(path=>request.url===scopeUrl(path))) {
+    event.respondWith(cacheFirst(request));
+    return;
+  }
 
   const isAppCode = /\/(?:index\.html|display\.html|events\.html|offline\.html|appointment-reminder\.js|firebase-config\.js|pibase-util\.js|stripes-for-skills\.js|events-ui\.js|kiosk-runtime\.js|kiosk-control\.js|pwa-runtime\.js|boudreaux-core\.js|boudreaux-mobile\.js|aft-scoring-data\.json)$/.test(url.pathname);
   if (request.mode === 'navigate') {

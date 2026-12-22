@@ -246,6 +246,10 @@ body.appendChild(line('Calculated locally from loaded records and saved mission 
 body.appendChild(btn('Open calendar',function(){window.location.href='./events.html';}));
 }else if(tab==='actions'){
 body.appendChild(btn('New applicant',function(){navigate('new');}));
+if(aiStatus.verified&&data.ready)body.appendChild(btn('Scan Lead Card',function(){
+  closePanel();
+  window.dispatchEvent(new Event('pibase:scan-card'));
+}));
 body.appendChild(btn('Applicant list',function(){navigate('list');}));
 body.appendChild(btn('Survey leads',function(){navigate('leads');}));
 body.appendChild(btn('Mission settings',function(){navigate('mission');}));
