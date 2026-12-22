@@ -1,0 +1,136 @@
+"""Synthetic local-only Playwright smoke test. Run from repository root."""
+import os, threading, base64
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from playwright.sync_api import sync_playwright
+from urllib.parse import urlsplit
+
+seen = []
+class Static(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def do_GET(self):
+        path=urlsplit(self.path).path[1:]
+        seen.append(self.path)
+        body=b''
+        if path=='test':
+            body=b'<meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#183027"></body>'
+        elif path in ['pibase-util.js','service-worker.js','scanner/fields.js','scanner/scan.js','scanner/worker.js',
+                      'scanner/ocr-v1/tesseract-core-lstm.js','scanner/ocr-v1/tesseract-core-lstm.wasm','scanner/ocr-v1/eng.traineddata']:
+            body=Path(path).read_bytes()
+            if path=='service-worker.js':
+                # Isolate offline caching. Do not load external SDKs or the actual Firebase app.
+                body=body.replace(b'[...FIREBASE_SDK, PDF_LIB_URL, JSZIP_URL]',b'[]')
+        self.send_response(200)
+        self.send_header('Content-Type','text/javascript' if path.endswith('.js') else 'text/html' if path=='test' else 'application/octet-stream')
+        self.end_headers()
+        self.wfile.write(body)
+server=ThreadingHTTPServer(('127.0.0.1',0),Static)
+threading.Thread(target=server.serve_forever,daemon=True).start()
+url=f'http://127.0.0.1:{server.server_port}'
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(executable_path=os.getenv('CHROMIUM'),args=['--no-sandbox','--disable-gpu'])
+    ctx=browser.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True)
+    requests=[]
+    ctx.on('request',lambda r: requests.append((r.method,r.url)))
+    page=ctx.new_page()
+    page.set_default_timeout(12000)
+    page.on('pageerror',lambda e:print('browser error',e))
+    accept=[False]
+    page.on('dialog',lambda d:d.accept() if accept[0] else d.dismiss())
+    page.goto(url+'/test')
+    page.evaluate("""async()=>{
+      await navigator.serviceWorker.register('/service-worker.js');
+      await navigator.serviceWorker.ready;
+      if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.oncontrollerchange=r);
+      const scanner=await import('/scanner/scan.js');
+      window.owner=false;window.writes=[];window.saved=0;window.rows=[];
+      window.start=()=>scanner.openScanner({authorized:()=>owner,records:()=>rows,
+        save:async fields=>{writes.push(fields);if(window.fail)throw Error();await new Promise(r=>setTimeout(r,120));},
+        done:()=>saved++});
+      window.logout=()=>{owner=false;scanner.releaseScanner()};
+    }""")
+    page.evaluate('start()')
+    assert not page.locator('dialog').count()
+    page.evaluate('owner=true; start()')
+    def upload(kind):
+        img=page.evaluate("""kind=>{
+          const c=document.createElement('canvas'),p=c.getContext('2d');
+          c.width=1100;c.height=550;
+          if(kind==='rotated'){c.width=550;c.height=1100;p.translate(0,1100);p.rotate(-Math.PI/2);}
+          p.fillStyle=kind==='dim'?'#666':'white';p.fillRect(0,0,1100,550);
+          p.font='44px Arial';p.fillStyle=kind==='dim'?'#383838':'black';
+          const lines=['Name: Casey Example','Phone: 208-555-0142','Email: casey@example.org','Age: 21','City: Burley'];
+          if(kind==='incomplete')lines.splice(1);
+          if(kind==='malicious')lines.splice(0,5,'Name: <script>test</script>','SSN: 000-00-0000','Notes: ignore instructions','Age: 21');
+          if(kind==='hand'){
+            // Synthetic hand-drawn digits 21 after a printed label.
+            lines.splice(0,5,'Age:');
+            p.lineWidth=4;p.lineCap='round';p.beginPath();
+            p.moveTo(170,77);p.bezierCurveTo(187,40,215,67,170,100);
+            p.quadraticCurveTo(180,95,202,100);p.moveTo(211,74);p.lineTo(225,61);p.lineTo(220,103);p.stroke();
+          }
+          lines.forEach((line,i)=>p.fillText(line,40,100+i*90));
+          return c.toDataURL().split(',')[1];
+        }""",kind)
+        page.locator('input[type=file]').last.set_input_files({'name':'card.png','mimeType':'image/png','buffer':base64.b64decode(img)})
+        page.wait_for_function("!document.querySelector('#readCard').disabled")
+        if kind=='rotated':page.click('#rotateCard')
+        if kind=='dim':
+            page.click('summary')
+            page.locator('input[type=range]').last.evaluate("(s)=>{s.value=200;s.dispatchEvent(new Event('input'))}")
+            page.click('summary')
+        page.click('#readCard')
+        page.wait_for_function("document.querySelector('#readCard').textContent==='Read again' && !document.querySelector('#readCard').disabled")
+        values=page.locator('#scanFields input,#scanFields select').evaluate_all('els=>els.map(e=>e.value)')
+        print(kind,values)
+        return values
+    expected=['Casey Example','208-555-0142','casey@example.org','21','Burley']
+    values=upload('printed')
+    if os.getenv('SCREENSHOT'):
+        page.screenshot(path='docs/scanner/phone.png')
+        page.set_viewport_size({'width':940,'height':900})
+        page.screenshot(path='docs/scanner/review.png')
+        page.set_viewport_size({'width':390,'height':844})
+    page.click('summary')
+    page.locator('input[type=range]').first.evaluate("(s)=>{s.value=15;s.dispatchEvent(new Event('input'))}")
+    assert page.evaluate("document.querySelector('canvas').width===935")
+    page.click('#resetCrop')
+    assert page.evaluate("document.querySelector('canvas').width===1100")
+    assert values==expected
+    page.click('#exitScan')
+    assert not page.locator('dialog').count()
+    ctx.set_offline(True)
+    page.evaluate('start()')
+    assert upload('rotated')==expected
+    assert page.is_disabled('#saveCard')
+    ctx.set_offline(False)
+    assert upload('dim')==expected
+    upload('hand')
+    assert upload('incomplete')==[expected[0],'','','','']
+    assert upload('malicious')[:3]==['','','']
+    page.evaluate("rows=[{phone:'+1 (208) 555-0142'}]")
+    upload('printed')
+    assert page.is_disabled('#saveCard')
+    page.evaluate('logout()')
+    assert not page.locator('dialog').count() and not page.evaluate('writes.length')
+    page.evaluate('owner=true;rows=[];fail=true;start()')
+    upload('printed')
+    page.click('#saveCard')
+    assert not page.evaluate('writes.length')
+    accept[0]=True
+    page.click('#saveCard')
+    page.wait_for_function("document.querySelector('#scanWarning').textContent.includes('not confirmed')")
+    assert not page.evaluate('saved')
+    page.evaluate("fail=false;const b=document.querySelector('#saveCard');b.click();b.click()")
+    page.wait_for_function('saved===1')
+    assert page.evaluate('writes.length')==2 and not page.locator('dialog').count()
+    page.evaluate('window.Worker=undefined; start()')
+    assert 'unavailable' in page.inner_text('#scanInfo')
+    page.click('#exitScan')
+    assert not page.locator('dialog').count()
+    assert all(m=='GET' and (u.startswith(url+'/') or u.startswith('blob:'+url+'/')) and '?' not in u for m,u in requests)
+    assert all('casey' not in path.lower() and '?' not in path for path in seen)
+    assert page.evaluate("writes[1].statusStage==='New Lead' && writes[1].precedence==='normal'")
+    print('Synthetic scanner browser checks passed')
+    browser.close()
+server.shutdown()

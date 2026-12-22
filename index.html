@@ -148,6 +148,7 @@
     <button type="button" class="folder-btn" data-folder="cowards"><span class="folder-name">Cowards</span><span class="folder-count" id="cowardsCount">0</span></button>
     <button type="button" class="folder-btn" data-folder="previousFY"><span class="folder-name">Previous FY</span><span class="folder-count" id="previousFYCount">0</span></button>
   </nav>
+  <div id="scanSuccess" class="hidden" role="status">New Lead saved. <button class="btn btn-secondary" id="scanNext" type="button">Scan Another Card</button></div>
   <button class="add-btn" id="addBtn">+ New applicant</button>
   <div class="batch-sfs-tools">
     <button class="btn btn-secondary" id="batchSfsModeBtn" type="button">Batch Stripes for Skills</button>
@@ -181,6 +182,7 @@
 
 <div id="detailScreen" class="wrap hidden">
   <button class="back-link" id="backBtn">‹ Back to list</button><div class="stage-rail" id="stageRail"></div>
+  <button type="button" class="btn btn-secondary hidden" id="scanLead">Scan Lead Card</button>
   <button type="button" class="btn btn-secondary hidden" id="askRedacted">Ask Boudreaux about this applicant · Redacted</button>
   <button type="button" class="btn btn-secondary hidden" id="askIdentifiable">Ask Boudreaux · Send identifiable fields</button>
   <div class="section-title">Identity</div>
@@ -254,10 +256,68 @@
   document.getElementById('loginBtn').addEventListener('click',async()=>{const email=document.getElementById('loginEmail').value.trim(),pass=document.getElementById('loginPass').value,errEl=document.getElementById('loginError');errEl.textContent='';try{await signInWithEmailAndPassword(auth,email,pass);}catch(e){errEl.textContent='Sign-in failed — check email and password.';}});
   document.getElementById('signOutBtn').addEventListener('click',()=>signOut(auth));
 
+  import {getCountFromServer,getDocsFromServer,limit} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+  import {openScanner,releaseScanner} from './scanner/scan.js';
+  import {duplicates} from './scanner/fields.js';
+
+  // Both entry points use the app's existing verified-owner status. A fresh
+  // owner-only count query also checks access before writing, without reading
+  // mapping contents. Firestore permits unfiltered list queries only to owners.
+  const scanLead=document.getElementById('scanLead'),scanSuccess=document.getElementById('scanSuccess');
+  function scanOwner(user=auth.currentUser){
+    return !!user && auth.currentUser===user && !user.isAnonymous &&
+      window.__PIBASE_BOUDREAUX_STATUS__?.verified===true;
+  }
+  window.addEventListener('pibase:ai-owner',()=>{
+    scanLead.classList.toggle('hidden',!scanOwner()||!!currentId);
+    if(!scanOwner()){releaseScanner();scanSuccess.classList.add('hidden');}
+  });
+  async function createApplicant(payload){
+    payload.createdAt=serverTimestamp();
+    if(payload.statusStage!=='Enlisted'){
+      Object.assign(payload,{archived:false,archiveFolder:null,archivedAt:null,archivedFiscalYear:null});
+    }
+    return addDoc(collection(db,'applicants'),payload);
+  }
+  function startScan(){
+    const user=auth.currentUser;
+    if(!scanOwner(user)||!applicantsReady)return;
+    if(!loginScreen.classList.contains('hidden')||(!detailScreen.classList.contains('hidden') && currentId))return;
+    scanSuccess.classList.add('hidden');
+    openScanner({
+      authorized:()=>scanOwner(user)&&applicantsReady,
+      records:()=>applicants,
+      async save(fields,current){
+        if(!current()||!navigator.onLine)throw new Error('offline');
+        const snapshot=await getDocsFromServer(collection(db,'applicants'));
+        if(!current())throw new Error('cancelled');
+        if(duplicates(fields,snapshot.docs.map(d=>d.data())).length)throw new Error('duplicate');
+        await getCountFromServer(query(collection(db,'recruiterMappings'),limit(1)));
+        if(!current()||!navigator.onLine)throw new Error('cancelled');
+        if(duplicates(fields,applicants).length)throw new Error('duplicate');
+        const payload={...fields,stageEnteredAt:serverTimestamp(),updatedAt:serverTimestamp(),updatedBy:user.uid};
+        const ref=await createApplicant(payload);
+        if(current())requestMirrorSync(ref.id,payload);
+      },
+      done(){
+        currentFolder='active';
+        currentId=null;
+        showScreen('list');
+        renderList();
+        scanSuccess.classList.remove('hidden');
+        scanSuccess.scrollIntoView({block:'center'});
+      }
+    });
+  }
+  scanLead.onclick=startScan;
+  document.getElementById('scanNext').onclick=startScan;
+  window.addEventListener('pibase:scan-card',startScan);
   let applicantsReady=false,savedMission=null;
   let applicants=[],currentFolder='active',unsubscribeApplicants=null,unsubscribeMission=null,mirrorDriftChecked=false;
   let batchSfsMode=false,batchSfsSelected=new Set();
   onAuthStateChanged(auth,user=>{
+    releaseScanner();
+    scanSuccess.classList.add('hidden');
     if(unsubscribeApplicants)unsubscribeApplicants();if(unsubscribeMission)unsubscribeMission();
     applicants=[];applicantsReady=false;savedMission=null;publishBoudreaux();renderList();
     if(user?.isAnonymous){window.location.replace('./display.html');return;}
@@ -265,7 +325,7 @@
   });
   function subscribeApplicants(){
     const uid=auth.currentUser?.uid,q=query(collection(db,'applicants'),orderBy('updatedAt','desc'));
-    unsubscribeApplicants=onSnapshot(q,snap=>{if(auth.currentUser?.uid!==uid)return;applicants=snap.docs.map(d=>({id:d.id,...d.data()}));applicantsReady=true;renderList();publishBoudreaux();checkMirrorDriftOnce();},()=>{if(auth.currentUser?.uid===uid){applicantsReady=false;publishBoudreaux();}});
+    unsubscribeApplicants=onSnapshot(q,snap=>{if(auth.currentUser?.uid!==uid)return;applicants=snap.docs.map(d=>({id:d.id,...d.data()}));applicantsReady=true;renderList();publishBoudreaux();checkMirrorDriftOnce();},()=>{if(auth.currentUser?.uid===uid){applicantsReady=false;releaseScanner();publishBoudreaux();}});
   }
   function subscribeMission(){if(unsubscribeMission)unsubscribeMission();const uid=auth.currentUser?.uid;unsubscribeMission=onSnapshot(doc(db,'settings','mission'),snap=>{if(auth.currentUser?.uid!==uid)return;const data=snap.exists()?snap.data():{};savedMission=data;document.getElementById('missionFiscalYear').value=data.fiscalYear||currentFiscalYear();document.getElementById('missionTarget').value=Number.isFinite(Number(data.target))&&Number(data.target)>0?Number(data.target):'';const m=data.monthlyMission||{};document.getElementById('monthlyMissionMonth').value=m.month||localMissionMonth();document.getElementById('monthlyMissionTarget').value=m.target??'';document.getElementById('monthlyMissionConfirmed').value=m.confirmed??'';publishBoudreaux();publishThibideaux(data);},err=>{if(auth.currentUser?.uid!==uid)return;savedMission=null;publishBoudreaux();console.error('Mission settings read failed',err);document.getElementById('missionFiscalYear').value=currentFiscalYear();});}
   document.getElementById('saveMissionBtn').addEventListener('click',async()=>{const status=document.getElementById('missionStatus'),fiscalYear=Math.max(2020,Math.min(2100,Number(document.getElementById('missionFiscalYear').value)||currentFiscalYear())),target=Math.max(0,Math.round(Number(document.getElementById('missionTarget').value)||0));status.textContent='';try{await setDoc(doc(db,'settings','mission'),{fiscalYear,target,updatedAt:serverTimestamp()},{merge:true});status.style.color='';status.textContent='Saved.';publishBoudreaux();setTimeout(()=>status.textContent='',1800);}catch(e){console.error(e);status.style.color='#E08B77';status.textContent='Save failed.';}});
@@ -409,6 +469,7 @@
     currentNotes=[];
     renderNotes();
     currentId=id;
+    scanLead.classList.toggle('hidden',!!id||!scanOwner());
     updateReviewButtons();
     const a=id?applicants.find(x=>x.id===id):{};currentStage=canonicalStage(a?.statusStage)||STAGES[0];['name','phone','email','generalArea','precedence','priorService','medicalIssueFlag','legalIssueFlag','educationLevel','maritalStatus','waiverType','waiverStatus','nextAction','nextActionDate'].forEach(k=>fieldEl(k).value=a?.[k]||(k==='precedence'?'normal':(k==='medicalIssueFlag'||k==='legalIssueFlag'?'unknown':'')));fieldEl('age').value=a?.age??'';fieldEl('dependents').value=a?.dependents??0;fieldEl('tattoos').value=a?.tattoosBrandsPiercings||'';renderStageRail();toggleWaiverFields();renderArchiveActions(a);document.getElementById('legacySensitiveNotice').classList.toggle('hidden',!hasLegacySensitiveFields(a));document.getElementById('newNoteText').value='';document.getElementById('saveStatus').textContent='';if(unsubscribeNotes)unsubscribeNotes();if(currentId){const nq=query(collection(db,'applicants',currentId,'notes'),orderBy('createdAt','desc'));unsubscribeNotes=onSnapshot(nq,snap=>{
       if(version!==recordVersion || id!==currentId)return;
@@ -428,7 +489,7 @@
   document.getElementById('archivePreviousFYBtn').addEventListener('click',()=>archiveCurrentApplicant('previousFY'));
   document.getElementById('restoreApplicantBtn').addEventListener('click',restoreCurrentApplicant);
   document.getElementById('saveBtn').addEventListener('click',async()=>{const statusEl=document.getElementById('saveStatus');const payload={name:fieldEl('name').value.trim(),phone:fieldEl('phone').value.trim(),email:fieldEl('email').value.trim(),generalArea:fieldEl('generalArea').value,precedence:fieldEl('precedence').value||'normal',nextAction:fieldEl('nextAction').value.trim(),nextActionDate:fieldEl('nextActionDate').value||'',age:fieldEl('age').value?Number(fieldEl('age').value):null,priorService:fieldEl('priorService').value.trim(),medicalIssueFlag:fieldEl('medicalIssueFlag').value,legalIssueFlag:fieldEl('legalIssueFlag').value,educationLevel:fieldEl('educationLevel').value,maritalStatus:fieldEl('maritalStatus').value,dependents:fieldEl('dependents').value?Number(fieldEl('dependents').value):0,tattoosBrandsPiercings:fieldEl('tattoos').value.trim(),statusStage:currentStage,waiverType:currentStage==='Waiver'?fieldEl('waiverType').value:null,waiverStatus:currentStage==='Waiver'?fieldEl('waiverStatus').value:null,flagNeedsReview:false,updatedAt:serverTimestamp(),updatedBy:auth.currentUser?.uid||''};if(!payload.name){statusEl.style.color='#E08B77';statusEl.textContent='Name is required.';fieldEl('name').focus();return;}try{const previous=currentId?applicants.find(a=>a.id===currentId):null;if(!previous || canonicalStage(previous.statusStage)!==payload.statusStage)payload.stageEnteredAt=serverTimestamp();
-    if(payload.statusStage==='Enlisted'){const filing=enlistedFileUpdate(previous);if(filing){Object.assign(payload,filing);if(!payload.archivedAt)payload.archivedAt=serverTimestamp();}}else if(previous){const unfiling=enlistedUnfileUpdate(previous,payload.statusStage);if(unfiling)Object.assign(payload,unfiling);}if(currentId)await updateDoc(doc(db,'applicants',currentId),payload);else{payload.createdAt=serverTimestamp();if(payload.statusStage!=='Enlisted'){payload.archived=false;payload.archiveFolder=null;payload.archivedAt=null;payload.archivedFiscalYear=null;}const ref=await addDoc(collection(db,'applicants'),payload);currentId=ref.id;renderArchiveActions({...payload,id:currentId});}requestMirrorSync(currentId,{...(applicants.find(a=>a.id===currentId)||{}),...payload});statusEl.style.color='';statusEl.textContent='Saved.';if(payload.archiveFolder==='enlisted'){currentFolder='enlisted';renderList();}window.dispatchEvent(new Event('pibase:boudreaux-celebrate'));setTimeout(()=>statusEl.textContent='',2000);}catch(e){statusEl.textContent='Save failed — check connection.';statusEl.style.color='#E08B77';console.error(e);}});
+    if(payload.statusStage==='Enlisted'){const filing=enlistedFileUpdate(previous);if(filing){Object.assign(payload,filing);if(!payload.archivedAt)payload.archivedAt=serverTimestamp();}}else if(previous){const unfiling=enlistedUnfileUpdate(previous,payload.statusStage);if(unfiling)Object.assign(payload,unfiling);}if(currentId)await updateDoc(doc(db,'applicants',currentId),payload);else{const ref=await createApplicant(payload);currentId=ref.id;scanLead.classList.add('hidden');renderArchiveActions({...payload,id:currentId});}requestMirrorSync(currentId,{...(applicants.find(a=>a.id===currentId)||{}),...payload});statusEl.style.color='';statusEl.textContent='Saved.';if(payload.archiveFolder==='enlisted'){currentFolder='enlisted';renderList();}window.dispatchEvent(new Event('pibase:boudreaux-celebrate'));setTimeout(()=>statusEl.textContent='',2000);}catch(e){statusEl.textContent='Save failed — check connection.';statusEl.style.color='#E08B77';console.error(e);}});
   document.getElementById('addNoteBtn').addEventListener('click',async()=>{const textEl=document.getElementById('newNoteText'),text=textEl.value.trim();if(!text)return;if(!currentId){document.getElementById('saveStatus').textContent='Save the applicant first, then add notes.';return;}if(containsSensitiveNotePattern(text)&&!window.confirm('This note looks like it contains sensitive medical or legal detail. Keep diagnoses, medications, and criminal history out of notes — the Yes/No flags exist for that. Add it anyway?'))return;try{const uid=auth.currentUser?.uid||'';await addDoc(collection(db,'applicants',currentId,'notes'),{text,createdAt:serverTimestamp(),updatedAt:serverTimestamp(),updatedBy:uid});await updateDoc(doc(db,'applicants',currentId),{latestNote:text,updatedAt:serverTimestamp(),updatedBy:uid});textEl.value='';}catch(e){console.error(e);}});
 
   // ---- Survey leads review (separate from the 30-day inactivity review) ----
