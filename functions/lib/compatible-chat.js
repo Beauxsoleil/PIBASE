@@ -42,12 +42,13 @@ function validateProfile(profile) {
   } catch { return null; }
 }
 
-async function boundedJson(response) {
+async function boundedJson(response,vision=false) {
   const size = Number(response.headers?.get('content-length'));
   if (Number.isFinite(size) && size > MAX_RESPONSE_BYTES) {
     await response.body?.cancel().catch(()=>{});
     throw fail('resource-exhausted', 'AI provider response exceeded the size limit.');
   }
+  if (vision && !response.body) return null;
   if (!response.body || typeof response.body.getReader !== 'function') {
     throw fail('unavailable', 'AI provider returned an unexpected response.');
   }
@@ -66,8 +67,10 @@ async function boundedJson(response) {
       chunks.push(Buffer.from(value));
     }
   } finally { reader.releaseLock(); }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw fail('unavailable', 'AI provider returned an unexpected response.'); }
+  const raw=Buffer.concat(chunks).toString('utf8');
+  if(vision && !raw.trim())return null;
+  try { return JSON.parse(raw); }
+  catch { throw fail(vision?'data-loss':'unavailable', 'AI provider returned an unexpected response.'); }
 }
 
 function statusError(status) {
@@ -94,6 +97,8 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
         history.length%2!==0 || system.length + prompt.length + history.reduce((n,m)=>n+m.content.length,0) > MAX_PROMPT_CHARS) {
       throw fail('invalid-argument', 'AI request exceeds the permitted limits.');
     }
+    const vision=image!==undefined;
+    let httpStatus,requested=false;
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), Math.min(REQUEST_TIMEOUT, Math.max(1,timeoutMs)));
     try {
@@ -101,6 +106,7 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
       if (typeof key !== 'string' || !key || /[\r\n]/.test(key)) {
         throw fail('failed-precondition', 'Live provider credential is not configured.');
       }
+      requested=true;
       const response = await transport(checked.endpoint, {
         method: 'POST', redirect: 'error', cache: 'no-store',
         signal: abort.signal,
@@ -109,13 +115,22 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
           {role:'system',content:system},...history.map(m=>({role:m.role,content:m.content})),{role:'user',content}
         ],stream:false,[checked.tokenField]:checked.maxOutputTokens})
       });
+      httpStatus=response.status;
       if (!response.ok) {
         await response.body?.cancel().catch(()=>{});
         throw statusError(response.status);
       }
-      const body = await boundedJson(response);
+      const body = await boundedJson(response,vision);
       const choice = body?.choices?.[0];
       const reply = choice?.message?.content;
+      if(vision){
+        // Internal result only. The callable emits validated fields or error details.
+        const finishReason=choice?.finish_reason;
+        if(choice?.message?.tool_calls?.length || choice?.message?.function_call ||
+           (reply!=null && typeof reply!=='string') || reply?.length>MAX_REPLY_CHARS)
+          return {errorClass:'provider_schema_invalid',httpStatus,finishReason};
+        return {mock:false,text:reply,httpStatus,finishReason,truncated:finishReason==='length'};
+      }
       // Text only. Ignore/deny any tools or actions. No model output is executed.
       if (typeof reply !== 'string' || !reply.trim() || reply.length > MAX_REPLY_CHARS ||
           choice?.message?.tool_calls?.length || choice?.message?.function_call) {
@@ -124,6 +139,17 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
       // Sanitized truncation flag only; finish_reason/content are never logged.
       return {text:reply,model:checked.model,mock:false,truncated:choice?.finish_reason==='length'};
     } catch (err) {
+      if(vision){
+        let errorClass='unknown';
+        if(httpStatus>=400 && httpStatus<500)errorClass='provider_http_4xx';
+        else if(httpStatus>=500 && httpStatus<600)errorClass='provider_http_5xx';
+        else if(abort.signal.aborted || err?.name==='AbortError' || err?.name==='TimeoutError')errorClass='provider_timeout';
+        else if(err instanceof ChatTransportError){
+          if(err.code==='data-loss')errorClass='provider_invalid_json';
+          else if(httpStatus)errorClass='provider_schema_invalid';
+        }else if(requested)errorClass='provider_network';
+        return {errorClass,httpStatus};
+      }
       if (abort.signal.aborted) throw fail('deadline-exceeded', 'AI provider request timed out.');
       if (err instanceof ChatTransportError) throw err;
       throw fail('unavailable', 'AI provider request failed.');

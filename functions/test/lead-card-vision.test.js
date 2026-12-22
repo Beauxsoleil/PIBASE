@@ -91,7 +91,7 @@ test('compatible transport receives only server-authored instructions and exact 
   assert.equal(user.content[0].type,'text');
   assert.deepEqual(user.content[1],{type:'image_url',image_url:{url:image}});
   const timestamp=new Date(0).toISOString();
-  assert.deepEqual(f.writes,[{lastVision:{capability:'lead_card_vision',timestamp,ok:true},
+  assert.deepEqual(f.writes,[{lastVision:{capability:'lead_card_vision',timestamp,ok:true,errorClass:null},
     usage:{totalRequests:1,lastRequestAt:timestamp}}]);
 });
 
@@ -114,4 +114,105 @@ test('timeout, provider rejection, truncated or invalid responses give sanitized
     assert.equal(f.writes[0].usage.totalRequests,1);
     assert.doesNotMatch(JSON.stringify(f.writes),/private|Casey|base64|prompt|response/);
   }
+});
+
+const marker='private-marker';
+const response=(content,finish_reason='stop')=>new Response(JSON.stringify({
+  choices:[{message:{content},finish_reason}],extra:marker
+}));
+const cases=[
+  ...[400,401,403,429,500].map(status=>['HTTP '+status,()=>new Response(marker,{status}),
+    status===500?'provider_http_5xx':'provider_http_4xx',status]),
+  ['timeout',(_,opts)=>new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(Error(marker)))),
+    'provider_timeout'],
+  ['network',()=>{throw new TypeError(marker);},'provider_network'],
+  ['empty body',()=>new Response(''),'provider_empty_reply',200],
+  ['empty content',()=>response('  ','content_filter'),'provider_empty_reply',200,'content_filter'],
+  ['empty fields',()=>response(JSON.stringify(Object.fromEntries(Object.keys(fields).map(k=>[k,''])))),
+    'provider_empty_reply',200,'stop'],
+  ['not JSON envelope',()=>new Response(marker),'provider_invalid_json',200],
+  ['not JSON text',()=>response(marker),'provider_invalid_json',200,'stop'],
+  ['wrong schema',()=>response(JSON.stringify({...fields,extra:marker}),marker),'provider_schema_invalid',200,'other'],
+  ['truncated',()=>response('{"name":"'+marker,'length'),'provider_truncated',200,'length'],
+  ['empty truncated',()=>response(null,'length'),'provider_truncated',200,'length']
+];
+for(const [name,transport,errorClass,httpStatus,finishReason] of cases){
+  test('vision diagnostics: '+name,async()=>{
+    const f=fixture();
+    let tick=0;
+    f.args.now=()=>tick++*3000;
+    f.args.liveProvider=createCompatibleChat({
+      profile:{approved:true,endpoint:'https://example.invalid/chat',model:'mock',auth:'bearer',
+        allowFreeform:true,revision:'v1',maxOutputTokens:500},
+      readSecret:()=>marker,timeoutMs:100,transport
+    });
+    await assert.rejects(f.run(),err=>{
+      assert.equal(err.message,'Unable to read the card.');
+      const expected={errorClass,elapsedBucket:'5-15s',imageSizeBucket:'<250KB',dimensionBucket:'1-640px'};
+      if(httpStatus)expected.httpStatus=httpStatus;
+      if(finishReason)expected.finishReason=finishReason;
+      assert.deepEqual(err.details,expected);
+      const timestamp=new Date(6000).toISOString();
+      assert.deepEqual(f.writes,[{lastVision:{capability:'lead_card_vision',timestamp,ok:false,errorClass},
+        usage:{totalRequests:1,lastRequestAt:timestamp}}]);
+      const exposed=JSON.stringify([err,err.message,f.writes]);
+      for(const value of [marker,image,'example.invalid','mock','Transcribe','name','Casey',...Object.values(fields)])
+        assert.ok(!exposed.includes(value),'unexpected data in failure or audit');
+      return true;
+    });
+  });
+}
+
+test('preflight errors are classified without provider calls or audit',async()=>{
+  for(const [kind,change,request] of [
+    ['image_invalid',()=>{},{...data,image:'invalid'}],
+    ['capability_disabled',f=>f.config.capabilities.lead_card_vision=false,data],
+    ['rate_limited',f=>f.args.store.consumeRate=async()=>({allowed:false}),data],
+    ['unknown',f=>f.args.store.getConfig=async()=>{throw Object.assign(Error(marker),{details:{body:marker}});},data]
+  ]){
+    const f=fixture();
+    change(f);
+    await assert.rejects(f.run(request),err=>err.details.errorClass===kind && !JSON.stringify(err).includes(marker));
+    assert.deepEqual([f.calls,f.writes],[[],[]]);
+  }
+});
+test('diagnostic buckets are bounded and no custom class or finish reason escapes',()=>{
+  const {diagnostic}=require('../lib/lead-card-vision');
+  for(const [ms,elapsedBucket] of [[4999,'<5s'],[5000,'5-15s'],[15000,'15-30s'],[30000,'15-30s'],[30001,'>30s']]){
+    assert.deepEqual(diagnostic(marker,ms,{},{httpStatus:999,finishReason:marker,body:marker}),
+      {errorClass:'unknown',elapsedBucket,finishReason:'other'});
+  }
+});
+
+test('callable forwards only bounded failure details and keeps deployment stop effective',async()=>{
+  const fs=require('node:fs'),vm=require('node:vm');
+  const exported={};
+  let killed=true;
+  const f=fixture();
+  class HttpsError extends Error {
+    constructor(code,message,details){super(message);Object.assign(this,{code,details});}
+  }
+  const modules={
+    'firebase-functions/v2/https':{onCall:(_,fn)=>fn,HttpsError},
+    'firebase-functions/params':{
+      defineSecret:()=>({value(){throw Error('unexpected secret access');}}),
+      defineBoolean:name=>({value:()=>name==='AI_GATEWAY_KILL_SWITCH'?killed:false})
+    },
+    'firebase-admin/app':{initializeApp(){}},
+    'firebase-admin/firestore':{getFirestore:()=>({})},
+    './lib/gateway':{...require('../lib/gateway'),handleAction:args=>handleAction({...args,liveEnabled:true})},
+    './lib/lead-card-vision':require('../lib/lead-card-vision'),
+    './lib/store':{createFirestoreStore:()=>f.args.store},
+    './lib/compatible-chat':{createCompatibleChat:()=>f.args.liveProvider},
+    './lib/live-profile':{}
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../index.js'),'utf8'),
+    {exports:exported,require:name=>modules[name]});
+  const request={auth:f.args.auth,data};
+  const matches=kind=>err=>err instanceof HttpsError && err.details.errorClass===kind &&
+    !JSON.stringify(err).includes(image) && err.message==='Unable to read the card.';
+  await assert.rejects(exported.aiGateway(request),matches('capability_disabled'));
+  killed=false;
+  await assert.rejects(exported.aiGateway({...request,data:{...data,image:'invalid'}}),matches('image_invalid'));
+  assert.deepEqual(f.writes,[]);
 });

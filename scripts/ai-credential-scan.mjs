@@ -15,6 +15,7 @@ const files = [
   'functions/lib/tracker-context.js',
   'functions/lib/lead-card-vision.js',
   'scanner/vision.js',
+  'scanner/diagnostics.js',
   'functions/lib/boudreaux-demo.js',
   'functions/lib/compatible-chat.js',
   'functions/lib/live-profile.js',

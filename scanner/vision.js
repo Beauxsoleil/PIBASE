@@ -45,7 +45,7 @@ export function previewVision(source,allowed,send,finish){
   const img=dialog.querySelector('img');
   const [confirm,cancel]=dialog.querySelectorAll('button');
   const current=()=>!closed && allowed() && navigator.onLine;
-  function close(result){
+  function close(result,details){
     if(closed)return;
     closed=true;
     window.removeEventListener('offline',offline);
@@ -54,7 +54,7 @@ export function previewVision(source,allowed,send,finish){
     img.removeAttribute('src');
     dialog.close();
     dialog.remove();
-    finish(result);
+    finish(result,details);
   }
   function offline(){close(false);}
   function invalidate(){close();}
@@ -72,7 +72,10 @@ export function previewVision(source,allowed,send,finish){
       const result=await send(image,current);
       if(current())close(result||false);
       else close();
-    }catch{close(false);}
+    }catch(error){
+      if(current())close(false,error?.details);
+      else close();
+    }
   };
   window.addEventListener('offline',offline);
   window.addEventListener('pibase:ai-owner',invalidate);
