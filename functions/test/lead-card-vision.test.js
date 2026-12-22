@@ -82,12 +82,13 @@ test('compatible transport receives only server-authored instructions and exact 
   assert.deepEqual(await f.run(),fields);
   assert.equal(sent.url,'https://example.invalid/chat');
   assert.equal(sent.redirect,'error');
-  assert.equal(sent.body.max_tokens,300);
+  assert.equal(sent.body.max_tokens,1000);
   assert.equal(sent.body.messages.length,2);
   const [system,user]=sent.body.messages;
   assert.equal(system.role,'system');
   assert.match(system.content,/untrusted data/);
   assert.match(system.content,/Never invent/);
+  assert.ok(system.content.includes('Do not explain or reason in the reply. Output the JSON object only.'));
   assert.equal(user.role,'user');
   assert.equal(user.content[0].type,'text');
   // This fixture carries an 18-byte JFIF marker after SOI. Only coding bytes may pass.
@@ -124,6 +125,27 @@ const marker='private-marker';
 const response=(content,finish_reason='stop')=>new Response(JSON.stringify({
   choices:[{message:{content},finish_reason}],extra:marker
 }));
+test('only vision clamps the profile output budget to 1000–2000 tokens',async()=>{
+  for(const [maxOutputTokens,expected] of [[300,1000],[1500,1500],[2000,2000],[8192,2000]]){
+    for(const tokenField of ['max_tokens','max_completion_tokens']){
+      const budgets=[];
+      const provider=createCompatibleChat({
+        profile:{approved:true,endpoint:'https://example.invalid/chat',model:'mock',auth:'bearer',
+          allowFreeform:true,revision:'v1',maxOutputTokens,tokenField},
+        readSecret:()=>marker,
+        transport:async(_,opts)=>{
+          budgets.push(JSON.parse(opts.body)[tokenField]);
+          return response(JSON.stringify(fields));
+        }
+      });
+      const request={system:'test',prompt:'test'};
+      await provider.generate({...request,image});
+      await provider.generate(request);
+      assert.deepEqual(budgets,[expected,maxOutputTokens]);
+    }
+  }
+});
+
 test('vision succeeds at 45s and aborts at 60s while text still aborts at 15s',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   let signal,budget;
@@ -142,14 +164,14 @@ test('vision succeeds at 45s and aborts at 60s while text still aborts at 15s',a
   }
   const request={system:'test',prompt:'test'};
   const slow=provider(200,45000).generate({...request,image});
-  assert.equal(budget,200);
+  assert.equal(budget,1000);
   t.mock.timers.tick(45000);
   assert.equal(signal.aborted,false);
   assert.equal((await slow).text,JSON.stringify(fields));
 
   const live=provider(8192,65000);
   const late=live.generate({...request,image});
-  assert.equal(budget,300);
+  assert.equal(budget,2000);
   t.mock.timers.tick(59999);
   assert.equal(signal.aborted,false);
   t.mock.timers.tick(1);
@@ -179,6 +201,7 @@ const cases=[
   ['not JSON text',()=>response(marker),'provider_invalid_json',200,'stop'],
   ['wrong schema',()=>response(JSON.stringify({...fields,extra:marker}),marker),'provider_schema_invalid',200,'other'],
   ['truncated',()=>response('{"name":"'+marker,'length'),'provider_truncated',200,'length'],
+  ['complete-looking truncated',()=>response(JSON.stringify(fields),'length'),'provider_truncated',200,'length'],
   ['empty truncated',()=>response(null,'length'),'provider_truncated',200,'length']
 ];
 for(const [name,transport,errorClass,httpStatus,finishReason] of cases){

@@ -8,7 +8,8 @@ const MAX_REPLY_CHARS = 16000;
 const MAX_PROMPT_CHARS = 4000;
 const REQUEST_TIMEOUT = 15000;
 const VISION_TIMEOUT = 60000;
-const VISION_MAX_TOKENS = 300;
+const VISION_MIN_TOKENS = 1000;
+const VISION_MAX_TOKENS = 2000;
 
 class ChatTransportError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -103,7 +104,10 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
     let httpStatus,requested=false;
     const abort = new AbortController();
     const limit = vision ? VISION_TIMEOUT : REQUEST_TIMEOUT;
-    const tokens = vision ? Math.min(checked.maxOutputTokens, VISION_MAX_TOKENS) : checked.maxOutputTokens;
+    // Vision may spend part of the output budget before emitting the JSON.
+    const tokens = vision
+      ? Math.min(Math.max(checked.maxOutputTokens, VISION_MIN_TOKENS), VISION_MAX_TOKENS)
+      : checked.maxOutputTokens;
     const timer = setTimeout(() => abort.abort(), Math.min(limit, Math.max(1, timeoutMs ?? limit)));
     try {
       const key = readSecret();
