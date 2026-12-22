@@ -19,14 +19,19 @@ function withoutMetadata(url){
 
 function jpeg(source){
   const canvas=document.createElement('canvas');
-  const scale=Math.min(1,1600/Math.max(source.width,source.height));
-  canvas.width=Math.max(1,Math.round(source.width*scale));
-  canvas.height=Math.max(1,Math.round(source.height*scale));
+  const longest=Math.max(source.width,source.height);
   try{
-    canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
-    for(const quality of [0.88,0.72,0.55]){
-      const bytes=withoutMetadata(canvas.toDataURL('image/jpeg',quality));
-      if(bytes.length<=1500000)return 'data:image/jpeg;base64,'+btoa(bytes);
+    // Keep fine strokes at full preview resolution when possible. For noisy
+    // crops, resample the original canvas instead of recompressing a JPEG.
+    for(const edge of [1024,800,600,400]){
+      const scale=Math.min(1,edge/longest);
+      canvas.width=Math.max(1,Math.round(source.width*scale));
+      canvas.height=Math.max(1,Math.round(source.height*scale));
+      canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
+      for(const quality of [0.84,0.72,0.60]){
+        const bytes=withoutMetadata(canvas.toDataURL('image/jpeg',quality));
+        if(bytes.length<250000)return 'data:image/jpeg;base64,'+btoa(bytes);
+      }
     }
     throw new Error();
   }finally{canvas.width=canvas.height=0;}
