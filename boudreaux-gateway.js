@@ -1,5 +1,5 @@
 // Loaded on explicit owner chat interaction. No application data is read.
-// Separate fixed topics and approved non-sensitive conversation routes.
+// Separate routes for fixed topics, aggregate counts and approved conversation.
 import { app, auth } from './firebase-config.js';
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js';
 
@@ -33,4 +33,18 @@ export async function requestConversation(message,history,confirmPublic) {
   const result=await gateway({action:'boudreauxChat',message,history,confirmPublic:true});
   if(auth.currentUser!==user||result.data?.mock!==false||typeof result.data.text!=='string')throw new Error('General chat unavailable.');
   return {text:result.data.text,truncated:result.data.truncated===true};
+}
+
+// One reviewed snapshot per call. Never attach topic, text or history.
+export async function requestAggregate(metrics) {
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous || !metrics || !Object.isFrozen(metrics) ||
+      !Object.values(metrics).every(n => Number.isSafeInteger(n) && n >= 0)) {
+    throw new Error('Metrics unavailable.');
+  }
+  const result = await gateway({action:'aggregateMetrics', metrics});
+  if (auth.currentUser !== user || result.data?.mock !== false || typeof result.data.text !== 'string') {
+    throw new Error('Metrics unavailable.');
+  }
+  return result.data.text;
 }

@@ -1,5 +1,5 @@
 /* Boudreaux 3 local-only briefing and reference helpers.
- * No network, persistence, Firebase access or AI payload construction. */
+ * No network, persistence or Firebase access. */
 (function(root, factory) {
   var core = factory();
   if (typeof module === 'object' && module.exports) module.exports = core;
@@ -23,6 +23,32 @@
     return { target:monthly.target, confirmed:monthly.confirmed,
       remaining:Math.max(0, monthly.target-monthly.confirmed),
       percent:Math.round(monthly.confirmed/monthly.target*100) };
+  }
+  function offsetDay(today, days) {
+    var date=new Date(today+'T12:00:00');
+    date.setDate(date.getDate()+days);
+    return localDay(date);
+  }
+  function eventTotals(records,today) {
+    if(!Array.isArray(records)) return null;
+    var first=offsetDay(today,-29);
+    var totals={events:0,leads:0,appointments:0,qualified:0,contracts:0};
+    records.forEach(function(record){
+      var date=day(record?.date||record?.start);
+      if(!date||date<first||date>today) return;
+      totals.events++;
+      for(var key of ['leads','appointments','qualified','contracts']) totals[key]+=count(record[key]);
+    });
+    return totals;
+  }
+  // Match the Tracker's Enlisted folder and kiosk's fractional months to Oct 1.
+  function fiscalMission(data,today) {
+    var year=count(data.fiscalYear), target=count(data.target), enlisted=count(data.enlisted);
+    if(!target || year<2020 || year>2100) return null;
+    var remaining=Math.max(0,target-enlisted);
+    var days=(new Date(year,9,1)-new Date(today+'T00:00:00'))/86400000;
+    return {year,target,enlisted,remaining,percent:Math.round(100*enlisted/target),
+      pace:days>0 ? remaining/Math.max(1,days/30.4375) : null};
   }
   function summarize(data, now) {
     data=data||{}; var today=localDay(now||new Date());
@@ -48,10 +74,33 @@
     if (count(data.needsReview)) priorities.push('Review records that have become stale.');
     if (count(data.missingDue)) priorities.push('Set a next action and date for records missing one.');
     if (!priorities.length) priorities.push('Review the pipeline and plan your next prospecting block.');
-    return {active:count(data.active), overdue:overdue.length, dueToday:dueToday.length,
+    var week=offsetDay(today,7), month=offsetDay(today,30);
+    return {enlisted:count(data.enlisted),cowards:count(data.cowards),previousFY:count(data.previousFY),
+      highPriority:count(data.highPriority),fiscal:fiscalMission(data,today),events:eventTotals(data.events,today),
+      dueNext7:upcoming.filter(item=>item.due<=week).length,
+      dueNext30:upcoming.filter(item=>item.due<=month).length,
+      active:count(data.active), overdue:overdue.length, dueToday:dueToday.length,
       upcoming:upcoming.length, missingDue:count(data.missingDue), needsReview:count(data.needsReview),
       priorities:priorities, next:overdue.concat(dueToday).slice(0,5),
       distribution:distribution, monthly:monthly};
+  }
+  // Construct a fresh flat object. Never copy the local projection or stage labels.
+  function aggregateMetrics(summary) {
+    var stage=name=>count(summary.distribution.find(entry=>entry.stage===name)?.count);
+    var metrics={
+      active:summary.active,
+      stageEarly:stage('New Lead')+stage('Initial Appointment'),
+      stageProcessing:stage('Packet Prep')+stage('Processing Authorized')+stage('Processing Scheduled')+stage('Waiver'),
+      stageQE:stage('Q&E'),stageEnlisted:summary.enlisted,
+      overdue:summary.overdue,dueToday:summary.dueToday,dueNext7:summary.dueNext7,
+      missingActionOrDate:summary.missingDue,stale30:summary.needsReview
+    };
+    var m=summary.monthly, f=summary.fiscal, e=summary.events;
+    if(m) Object.assign(metrics,{monthlyTarget:m.target,monthlyConfirmed:m.confirmed,monthlyRemaining:m.remaining});
+    if(f) Object.assign(metrics,{fyTarget:f.target,fyEnlisted:f.enlisted,fyRemaining:f.remaining});
+    if(e) Object.assign(metrics,{events:e.events,leads:e.leads,appointments:e.appointments,qualified:e.qualified,contracts:e.contracts});
+    if(!Object.values(metrics).every(value=>Number.isSafeInteger(value)&&value>=0)) return null;
+    return Object.freeze(metrics);
   }
   // Public reference directories only — no claims about current policy.
   var references=Object.freeze([
@@ -74,5 +123,5 @@
     Object.freeze({id:'school_outreach',label:'Prepare for school outreach'}),
     Object.freeze({id:'regulations',label:'Find recruiting guidance'})
   ]);
-  return Object.freeze({day:day,summarize:summarize,references:references,templates:templates,topics:topics});
+  return Object.freeze({day:day,summarize:summarize,aggregateMetrics:aggregateMetrics,references:references,templates:templates,topics:topics});
 }));

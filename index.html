@@ -229,17 +229,21 @@
   import { escapeHtml, currentFiscalYear, timestampMillis, parseDateOnly, toDateInput, formatTime, isEnlisted, enlistedFileUpdate, enlistedUnfileUpdate, restoreStageFor, containsSensitiveNotePattern, hasLegacySensitiveFields } from './pibase-util.js';
   const loginScreen=document.getElementById('loginScreen'),listScreen=document.getElementById('listScreen'),detailScreen=document.getElementById('detailScreen'),leadsScreen=document.getElementById('leadsScreen'),sortMode=document.getElementById('sortMode');
   function showScreen(name){loginScreen.classList.toggle('hidden',name!=='login');listScreen.classList.toggle('hidden',name!=='list');detailScreen.classList.toggle('hidden',name!=='detail');leadsScreen.classList.toggle('hidden',name!=='leads');}
-  // Local-only projection for the existing Boudreaux companion. It is never
-  // passed to the AI gateway. The gateway accepts only fixed demo topic IDs.
+  // Local projection only. Metrics mode builds a separate counts-only snapshot.
   function publishBoudreaux(){
     const active=applicantsInFolder('active'), stages={};
     for(const a of active){const stage=canonicalStage(a.statusStage);const label=STAGES.includes(stage)&&stage!=='Enlisted'?stage:'Other';stages[label]=(stages[label]||0)+1;}
-    const items=active.filter(a=>a.nextAction&&parseDateOnly(a.nextActionDate)&&toDateInput(parseDateOnly(a.nextActionDate))===a.nextActionDate).map(a=>({id:a.id,name:a.name||'Applicant',action:a.nextAction,due:a.nextActionDate,precedence:a.precedence||'normal'}));
+    const items=active.filter(a=>typeof a.nextAction==='string'&&a.nextAction.trim()&&parseDateOnly(a.nextActionDate)&&toDateInput(parseDateOnly(a.nextActionDate))===a.nextActionDate).map(a=>({id:a.id,name:a.name||'Applicant',action:a.nextAction,due:a.nextActionDate,precedence:a.precedence||'normal'}));
     const m=savedMission?.monthlyMission;
     window.dispatchEvent(new CustomEvent('pibase:boudreaux-data',{detail:{
       ready:applicantsReady,active:active.length,items,stages,
+      enlisted:applicantsInFolder('enlisted').length,
+      cowards:applicantsInFolder('cowards').length,
+      previousFY:applicantsInFolder('previousFY').length,
+      highPriority:active.filter(a=>a.precedence==='high').length,
+      // Events are loaded on a separate page. Do not fetch them for this view.
       needsReview:active.filter(needsReview).length,missingDue:active.length-items.length,
-      target:Number(savedMission?.target)||0,fiscalYear:savedMission?.fiscalYear||null,
+      target:Number(savedMission?.target)||0,fiscalYear:Number(savedMission?.fiscalYear)||currentFiscalYear(),
       monthly:m?{month:m.month,target:m.target,confirmed:m.confirmed}:null
     }}));
   }
