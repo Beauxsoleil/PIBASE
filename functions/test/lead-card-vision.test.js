@@ -89,7 +89,10 @@ test('compatible transport receives only server-authored instructions and exact 
   assert.match(system.content,/Never invent/);
   assert.equal(user.role,'user');
   assert.equal(user.content[0].type,'text');
-  assert.deepEqual(user.content[1],{type:'image_url',image_url:{url:image}});
+  // This fixture carries an 18-byte JFIF marker after SOI. Only coding bytes may pass.
+  const raw=Buffer.from(image.slice(prefix.length),'base64');
+  const clean=prefix+Buffer.concat([raw.subarray(0,2),raw.subarray(20)]).toString('base64');
+  assert.deepEqual(user.content[1],{type:'image_url',image_url:{url:clean}});
   const timestamp=new Date(0).toISOString();
   assert.deepEqual(f.writes,[{lastVision:{capability:'lead_card_vision',timestamp,ok:true,errorClass:null},
     usage:{totalRequests:1,lastRequestAt:timestamp}}]);
@@ -215,4 +218,80 @@ test('callable forwards only bounded failure details and keeps deployment stop e
   killed=false;
   await assert.rejects(exported.aiGateway({...request,data:{...data,image:'invalid'}}),matches('image_invalid'));
   assert.deepEqual(f.writes,[]);
+});
+
+// Synthetic 80x48 RGB "Test: 42" fixtures produced once with libjpeg via Pillow.
+// All variants omit APP0 except jfif. The mixed case uses SOF2 and DRI=1.
+// No image decoder, fixture generator or live provider needed at test time.
+const jpeg=require('./jpeg-fixtures.json');
+const {prepareImage,diagnostic}=require('../lib/lead-card-vision');
+const bytes=key=>Buffer.from(jpeg[key],'base64');
+const encode=b=>prefix+b.toString('base64');
+const insert=(b,offset,extra)=>Buffer.concat([b.subarray(0,offset),extra,b.subarray(offset)]);
+const mark=(b,n)=>b.indexOf(Buffer.from([255,n]));
+
+for(const key of ['baseline','progressive','restart','mixed','jfif','icc']){
+  test('synthetic JPEG '+key+' reaches mock with coding data only',async()=>{
+    const f=fixture();
+    const expected=['jfif','icc'].includes(key)?jpeg.baseline:jpeg[key];
+    const result=await f.run({...data,image:prefix+jpeg[key]});
+    assert.deepEqual(result,fields);
+    assert.equal(f.calls.length,1);
+    assert.ok(f.calls[0].image===prefix+expected);
+    assert.doesNotMatch(JSON.stringify([result,f.writes]),/base64|imageInvalidReason|synthetic-metadata/);
+  });
+}
+
+test('JFIF and ICC between progressive scans are removed without changing scan data',()=>{
+  const b=bytes('progressive');
+  const next=b.indexOf(Buffer.from([255,218]),mark(b,218)+2);
+  assert.ok(next>0);
+  for(const key of ['icc','jfif']){
+    const app=bytes(key).subarray(2,2+bytes(key).length-bytes('baseline').length);
+    assert.ok(prepareImage(encode(insert(b,next,app)))===prefix+jpeg.progressive);
+  }
+});
+
+test('diagnoses metadata, malformed and ambiguous images before quota, provider or audit',async()=>{
+  const f=fixture();
+  let quota=0;
+  f.args.store.consumeRate=async()=>{quota++;return {allowed:true};};
+  const base=bytes('baseline'),frame=mark(base,192);
+  const secondFrame=base.subarray(frame,frame+2+base.readUInt16BE(frame+2));
+  const wide=bytes('baseline'); wide.writeUInt16BE(1601,frame+7);
+  const zero=bytes('baseline'); zero.writeUInt16BE(0,frame+5);
+  const badScan=bytes('progressive'),sos=mark(badScan,218);
+  badScan[sos+2+badScan.readUInt16BE(sos+2)-2]=64;
+  const badRestart=bytes('restart');badRestart[mark(badRestart,208)+1]=210;
+  const noInterval=bytes('restart');noInterval.writeUInt16BE(0,mark(noInterval,221)+4);
+  const malformed=bytes('icc');malformed.writeUInt16BE(65535,4);
+  const progressive=bytes('progressive');
+  const next=progressive.indexOf(Buffer.from([255,218]),mark(progressive,218)+2);
+  const hidden=key=>encode(insert(progressive,next,bytes(key).subarray(2,2+bytes(key).length-base.length)));
+  const cases=[
+    ['bad_base64',prefix+jpeg.baseline+'='],['bad_base64',prefix+'AA A='],
+    ['bad_soi_eoi',encode(base.subarray(2))],['bad_soi_eoi',encode(base.subarray(0,-2))],
+    ['too_large',encode(Buffer.alloc(1500001))],
+    ['dimensions',encode(wide)],['dimensions',encode(zero)],['progressive',encode(badScan)],
+    ['exif_segment',prefix+jpeg.exif],['comment_segment',prefix+jpeg.comment],
+    ['exif_segment',hidden('exif')],['comment_segment',hidden('comment')],
+    ['trailing_payload',encode(Buffer.concat([base,Buffer.from('private')]))],
+    ['trailing_payload',encode(Buffer.concat([base,base]))],
+    ['marker_walk',encode(insert(base,frame,secondFrame))],
+    ['marker_walk',encode(badRestart)],['marker_walk',encode(noInterval)],
+    ['marker_walk',encode(malformed)],
+    ['marker_walk',encode(insert(base,2,Buffer.from('ffdd00040000'.repeat(513),'hex')))]
+  ];
+  for(const [reason,url] of cases){
+    await assert.rejects(f.run({...data,image:url}),err=>{
+      assert.equal(err.code,'invalid-argument');
+      assert.deepEqual(err.details,{errorClass:'image_invalid',imageInvalidReason:reason,elapsedBucket:'<5s'});
+      assert.doesNotMatch(JSON.stringify(err),/private|synthetic-metadata|;base64,/);
+      return true;
+    });
+  }
+  assert.equal(quota,0);
+  assert.deepEqual([f.calls,f.writes],[[],[]]);
+  assert.equal(diagnostic('image_invalid',0,{imageInvalidReason:'private'}).imageInvalidReason,'other');
+  assert.ok(!('imageInvalidReason' in diagnostic('unknown',0,{imageInvalidReason:'dimensions'})));
 });

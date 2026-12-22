@@ -394,14 +394,15 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
       case 'leadCardVision': {
         assertVisionReady();
         assertRunnable(config,'lead_card_vision');
-        if(data.confirmed!==true || !vision.validImage(data.image,buckets))
+        const image=data.confirmed===true && vision.prepareImage(data.image,buckets);
+        if(!image)
           throw new GatewayError('invalid-argument','Confirm a supported JPEG photo.');
         validatePrompt(vision.system+vision.prompt,config);
         const rate=await store.consumeRate(auth.uid,config.limits,now());
         if(!rate.allowed) throw new GatewayError('resource-exhausted','AI gateway rate limit reached.');
         let result;
         try {
-          result=await liveProvider.generate({system:vision.system,prompt:vision.prompt,image:data.image});
+          result=await liveProvider.generate({system:vision.system,prompt:vision.prompt,image});
         } catch (err) {
           // Only explicit timeout signals are meaningful outside our transport.
           const timeout=err?.code==='deadline-exceeded' || err?.name==='AbortError' || err?.name==='TimeoutError';
