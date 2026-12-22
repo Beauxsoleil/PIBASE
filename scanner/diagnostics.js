@@ -8,6 +8,10 @@ const classes=new Set([
 
 export function formatVisionFailure(details){
   const parts=[classes.has(details?.errorClass)?details.errorClass:'unknown'];
+  if(parts[0]==='image_invalid' && ['bad_base64','bad_soi_eoi','too_large','dimensions','progressive',
+    'exif_segment','comment_segment','trailing_payload','marker_walk','other'].includes(details.imageInvalidReason)){
+    parts.push(details.imageInvalidReason);
+  }
   const status=details?.httpStatus;
   if(Number.isInteger(status)&&status>=100&&status<=599)parts.push('HTTP '+status);
   if(['<5s','5-15s','15-30s','>30s'].includes(details?.elapsedBucket))parts.push(details.elapsedBucket);

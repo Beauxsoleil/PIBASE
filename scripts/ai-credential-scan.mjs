@@ -14,6 +14,7 @@ const files = [
   'boudreaux-review.js',
   'functions/lib/tracker-context.js',
   'functions/lib/lead-card-vision.js',
+  'functions/lib/vision-jpeg.js',
   'scanner/vision.js',
   'scanner/diagnostics.js',
   'functions/lib/boudreaux-demo.js',

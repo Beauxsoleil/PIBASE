@@ -43,3 +43,15 @@ test('bundled OCR assets match worker pins and scanner has no telemetry or stora
   assert.doesNotMatch(worker+read('scan.js')+read('fields.js'),/localStorage|sessionStorage|indexedDB|console\.|aiGateway|sendBeacon|XMLHttpRequest|https?:/);
   assert.doesNotMatch(read('scan.js').toString(),/fetch\(/);
 });
+
+test('image diagnostics display only allowlisted reasons for invalid images',async()=>{
+  const {formatVisionFailure}=await import('../scanner/diagnostics.js');
+  const details={errorClass:'image_invalid',elapsedBucket:'<5s'};
+  for(const imageInvalidReason of ['bad_base64','bad_soi_eoi','too_large','dimensions','progressive',
+    'exif_segment','comment_segment','trailing_payload','marker_walk','other']){
+    assert.equal(formatVisionFailure({...details,imageInvalidReason}),
+      'No usable AI result (image_invalid, '+imageInvalidReason+', <5s).');
+  }
+  assert.doesNotMatch(formatVisionFailure({...details,imageInvalidReason:'private'}),/private/);
+  assert.doesNotMatch(formatVisionFailure({errorClass:'unknown',imageInvalidReason:'dimensions'}),/dimensions/);
+});
