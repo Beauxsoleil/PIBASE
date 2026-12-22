@@ -139,3 +139,58 @@ test('phone preview is single-use, invalidated on refresh and never mixed with c
   assert.ok(find('synthetic reply'));
   assert.equal(find(notice),undefined);
 });
+
+test('Tracker review requires explicit fields, previews exactly once and clears on record change',async()=>{
+  const vm=require('node:vm');
+  class Node {
+    constructor(tag){this.tag=tag;this.style={};this.children=[];this.checked=false;}
+    appendChild(child){this.children.push(child);}
+    replaceChildren(){this.children=[];}
+    setAttribute(){}
+    showModal(){}
+    close(){}
+    remove(){body.children=[];}
+    all(){return [this,...this.children.flatMap(n=>n.all())];}
+  }
+  const body=new Node('body'),calls=[];
+  const window=new EventTarget();
+  const document={body,createElement:tag=>new Node(tag)};
+  const requestReviewed=async(action,snapshot)=>{
+    calls.push({action,snapshot});
+    return {text:'<b>plain text</b>',truncated:true};
+  };
+  const source=fs.readFileSync(path.join(__dirname,'../boudreaux-review.js'),'utf8')
+    .replace("import {requestReviewed} from './boudreaux-gateway.js';",'')
+    .replace('export function reviewTurn','function reviewTurn');
+  const env={document,window,requestReviewed,TextEncoder};
+  vm.runInNewContext(source,env);
+  const find=label=>body.all().find(n=>n.textContent===label);
+  const tag=name=>body.all().filter(n=>n.tag===name);
+  function open(){
+    env.reviewTurn({action:'askIdentifiable',fields:{name:'Private',stage:'Q&E',phone:'208-555-0100'},current:()=>true});
+    assert.equal(tag('input').length,3);
+    assert.ok(tag('input').every(n=>!n.checked));
+    tag('textarea')[0].value='What next?';
+    find('Review exact message').onclick();
+    assert.equal(find('Confirm and send once'),undefined);
+    tag('input')[1].checked=true;
+    find('Review exact message').onclick();
+    return find('Confirm and send once');
+  }
+  open();
+  find('Cancel').onclick();
+  const stale=open();
+  window.dispatchEvent(new Event('pibase:record-change'));
+  await stale.onclick();
+  assert.equal(calls.length,0);
+  const submit=open();
+  const preview=tag('pre')[0].textContent;
+  assert.equal(preview,JSON.stringify({question:'What next?',context:{stage:'Q&E'}}));
+  await Promise.all([submit.onclick(),submit.onclick()]);
+  assert.equal(calls.length,1);
+  assert.equal(JSON.stringify(calls[0].snapshot),preview);
+  assert.ok(find('<b>plain text</b>'));
+  assert.ok(find('Reply was cut off. Try the topic again.'));
+  find('Close').onclick();
+  assert.equal(body.children.length,0);
+});

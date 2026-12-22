@@ -102,6 +102,24 @@
     if(!Object.values(metrics).every(value=>Number.isSafeInteger(value)&&value>=0)) return null;
     return Object.freeze(metrics);
   }
+  function applicantSummary(a, now=new Date()) {
+    const stage=stages.concat('Enlisted').includes(a.statusStage)?a.statusStage:'Unknown';
+    const action=typeof a.nextAction==='string'?a.nextAction.trim():'';
+    const type=action.match(/^(call|text|email|schedule|collect|meet)\b/i);
+    const today=Date.parse(localDay(now));
+    const delta=value=>day(value)?(Date.parse(value)-today)/86400000:null;
+    const entered=delta(a.stageEnteredDay);
+    const folder=['cowards','previousFY','enlisted'].includes(a.archiveFolder)?a.archiveFolder:
+      stage==='Enlisted'?'enlisted':a.archived?'archived':'active';
+    return Object.freeze({stage,precedence:['medium','high'].includes(a.precedence)?a.precedence:'normal',
+      actionType:type?type[1].toLowerCase():action?'other':'none',
+      dueOffsetDays:delta(a.nextActionDate),daysInStage:entered!==null&&entered<=0?Math.abs(entered):null,folder});
+  }
+  function recordChoices(a,note) {
+    const fields={name:a.name,stage:a.statusStage,nextAction:a.nextAction,nextActionDate:a.nextActionDate,
+      latestNote:note,waiverStatus:a.waiverStatus,phone:a.phone,email:a.email};
+    return Object.freeze(Object.fromEntries(Object.entries(fields).filter(([,v])=>typeof v==='string'&&v.trim())));
+  }
   // Public reference directories only — no claims about current policy.
   var references=Object.freeze([
     Object.freeze({title:'NGB Publications & Forms Library',url:'https://www.ngbpmc.ng.mil/'}),
@@ -123,5 +141,5 @@
     Object.freeze({id:'school_outreach',label:'Prepare for school outreach'}),
     Object.freeze({id:'regulations',label:'Find recruiting guidance'})
   ]);
-  return Object.freeze({day:day,summarize:summarize,aggregateMetrics:aggregateMetrics,references:references,templates:templates,topics:topics});
+  return Object.freeze({applicantSummary,recordChoices,day:day,summarize:summarize,aggregateMetrics:aggregateMetrics,references:references,templates:templates,topics:topics});
 }));

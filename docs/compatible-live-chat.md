@@ -46,6 +46,35 @@ https://developers.openai.com/api/reference/resources/chat/subresources/completi
   Current cumulative usage counts remain nontransactional (rate counters
   are transactional); review before higher-volume usage.
 
+## Reviewed Tracker questions
+
+The fixed-topic approval above does not establish provider authorization for
+identifiable records. Verify permitted data categories and retention before
+enabling each mode. All three settings default off. Each requires the owner,
+live topics, a passing current-revision live test and a free-form profile.
+
+- Chat with metrics additionally requires General chat and aggregate metrics.
+  Select Include metrics per message to preview a standalone turn. The
+  existing integer schema applies, including omission of unavailable groups.
+- Redacted uses one saved record. It classifies the first action verb locally.
+  Unknown verbs become other. Offsets are local calendar days. Missing dates
+  are null. Phone saves stamp stageEnteredAt on creation and stage transitions.
+  No backfill or inference from unrelated edits. A redacted combination can
+  still identify someone in a small pipeline.
+- Identifiable mode offers individual unchecked fields from one saved record
+  and its latest loaded note. Free text can itself include sensitive details
+  or third parties. Check the complete preview before confirming. Only send
+  content within the authorized scope. Questions have a 1,400-character
+  limit. Record questions including JSON are capped at 3,500 UTF-8 bytes.
+  Notes are capped at 1,000 characters and action text at 300. Oversized
+  requests are rejected, never silently shortened.
+
+The dialog shows the serialized user message. The gateway constructs the
+system instructions separately. Reviewed turns have no history and never
+enter the ordinary chat transcript. Confirmation is a UI safeguard, not
+cryptographic proof of a human click. No capability adds collection reads.
+Disable individual settings or use the existing emergency stop to suspend.
+
 ## Private setup (authorized maintainer only)
 
 1. Verify the full actual Request URL (not the documentation page) and an
@@ -72,9 +101,8 @@ https://developers.openai.com/api/reference/resources/chat/subresources/completi
    The existing API key is NOT part of this JSON. No actual profile values,
    credentials, command outputs containing them, or private documents
    should be committed or shared in public PR comments.
-3. Keep allowFreeform false. General Chat is off: the gateway forces
-   free-form off regardless of the profile value, and no applicant, mission,
-   or other recruiting data is ever attached. Change revision whenever
+3. Leave allowFreeform false unless approved for the intended scope.
+   Only the JSON boolean true permits free-form routes. Change revision whenever
    rotating the key or modifying profile/scope. maxOutputTokens must be
    an integer 1-8192; reasoning models may spend part of the budget before
    visible text, so 2048 or more is recommended. A provider finish_reason
