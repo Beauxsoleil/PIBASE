@@ -134,6 +134,7 @@ function renderMetrics(body,review){
   body.appendChild(el('h3','bd-sub','STARK · aggregate metrics'));
   if(review.reply){
     body.appendChild(line(review.reply));
+    if(review.truncated)body.appendChild(line('Reply was cut off. Try the topic again.'));
   }else if(review.busy){
     body.appendChild(line('Interpreting counts…'));
   }else{
@@ -147,7 +148,9 @@ function renderMetrics(body,review){
       try{
         var bridge=await import('./boudreaux-gateway.js');
         if(metricsReview!==review||!aiStatus.verified||!aiStatus.aggregateReady)return;
-        review.reply=await bridge.requestAggregate(review.metrics);
+        var answer=await bridge.requestAggregate(review.metrics);
+        review.reply=answer.text;
+        review.truncated=answer.truncated;
       }catch{
         review.reply='Metrics unavailable. Check AI settings and review the counts again.';
       }

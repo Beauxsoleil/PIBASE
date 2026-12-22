@@ -46,5 +46,5 @@ export async function requestAggregate(metrics) {
   if (auth.currentUser !== user || result.data?.mock !== false || typeof result.data.text !== 'string') {
     throw new Error('Metrics unavailable.');
   }
-  return result.data.text;
+  return {text:result.data.text, truncated:result.data.truncated === true};
 }

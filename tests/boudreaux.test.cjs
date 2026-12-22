@@ -99,7 +99,11 @@ test('phone preview is single-use, invalidated on refresh and never mixed with c
   const listeners={}, calls=[];
   const window={PibaseBoudreauxCore:core,innerWidth:390,setInterval(){},dispatchEvent(){},
     addEventListener:(name,fn)=>{listeners[name]=fn;}};
-  const bridge={requestAggregate:async metrics=>{calls.push(metrics);return 'synthetic reply';}};
+  const notice='Reply was cut off. Try the topic again.';
+  const bridge={requestAggregate:async metrics=>{
+    calls.push(metrics);
+    return {text:'synthetic reply',truncated:calls.length===1};
+  }};
   const source=fs.readFileSync(path.join(__dirname,'../boudreaux-mobile.js'),'utf8');
   vm.runInNewContext(source.replaceAll("import('./boudreaux-gateway.js')",'Promise.resolve(mockBridge)'),
     {window,document,mockBridge:bridge,location:{pathname:'/'},Image:class {},Event});
@@ -125,8 +129,13 @@ test('phone preview is single-use, invalidated on refresh and never mixed with c
   await Promise.all([submit.click(),submit.click()]);
   assert.deepEqual(calls,[shown]);
   assert.ok(find('synthetic reply'));
+  assert.ok(find(notice));
   assert.equal(confirm(),undefined);
   find('Back to Briefing').click();
   review().click();
   assert.equal(calls.length,1);
+  await confirm().click();
+  assert.equal(calls.length,2);
+  assert.ok(find('synthetic reply'));
+  assert.equal(find(notice),undefined);
 });
