@@ -91,7 +91,7 @@ function renderChat(body){
     });body.appendChild(modes);
   }
   body.appendChild(el('div','bd-status',isConversation?'Live general chat':isLive?'Live fixed-topic replies':aiStatus.demoEnabled?'Mock demonstration':'Demo disabled'));
-  body.appendChild(line(isConversation?'Enter only approved non-sensitive text. Do not include applicant names, contact information, medical/legal information, military-sensitive details or CUI. Recent chat turns may be sent; no pipeline data is attached.':isLive?'Fixed topics send no Tracker data or history. To share pipeline and mission counts separately, use Briefing and confirm each send.':'Fixed, non-sensitive topics only. No applicant or mission data is sent; replies are simulated, not live AI responses.'));
+  body.appendChild(line(isConversation?'Enter only approved non-sensitive text. Do not include applicant names, contact information, medical/legal information, military-sensitive details or CUI. Plain chat includes recent turns. Include metrics sends a standalone question with reviewed counts only.':isLive?'Fixed topics send no Tracker data or history. To share pipeline and mission counts separately, use Briefing and confirm each send.':'Fixed, non-sensitive topics only. No applicant or mission data is sent; replies are simulated, not live AI responses.'));
   if(!aiStatus.liveAvailable)body.appendChild(line('Live provider is not configured or authorized.'));
   else if(!aiStatus.liveReady)body.appendChild(btn('Configure and test live topics',function(){navigate('ai-settings');}));
   else if(!aiStatus.freeformReady)body.appendChild(line('General chat requires separate approval and enablement.'));
@@ -119,7 +119,33 @@ function renderChat(body){
     var send=el('button','bd-btn','Send');send.type='submit';send.disabled=chatBusy||!chatAcknowledged||!chatDraft.trim();
     check.addEventListener('change',function(){chatAcknowledged=check.checked;send.disabled=chatBusy||!chatAcknowledged||!chatDraft.trim();});
     input.addEventListener('input',function(){chatDraft=input.value;send.disabled=chatBusy||!chatAcknowledged||!chatDraft.trim();});
-    form.addEventListener('submit',function(e){e.preventDefault();sendConversation();});
+    var include=el('input');
+    include.type='checkbox';
+    if(aiStatus.metricsChatReady && data.ready && core.aggregateMetrics){
+      var option=el('label','bd-copy');
+      option.appendChild(include);
+      option.appendChild(document.createTextNode(' Include metrics for this message (no history)'));
+      include.addEventListener('change',function(){send.textContent=include.checked?'Review metrics':'Send';});
+      form.appendChild(option);
+    }
+    form.addEventListener('submit',async function(e){
+      e.preventDefault();
+      if(!include.checked){sendConversation();return;}
+      var source=data, owner=aiStatus, question=chatDraft.trim(), epoch=chatEpoch;
+      var current=()=>owner===aiStatus && owner.verified && owner.metricsChatReady && source===data &&
+        source.ready && epoch===chatEpoch && !chatBusy;
+      if(!current()||!question||!chatAcknowledged)return;
+      send.disabled=true;
+      try{
+        var review=await import('./boudreaux-review.js');
+        if(!current()||!chatAcknowledged||question!==chatDraft.trim()){renderPanel();return;}
+        review.reviewTurn({action:'chatMetrics',question,fields:core.aggregateMetrics(core.summarize(source)),current,
+          onSent:function(){chatDraft='';chatAcknowledged=false;renderPanel();}});
+        include.checked=false;
+        send.textContent='Send';
+        send.disabled=false;
+      }catch{chatError='Metrics review unavailable.';renderPanel();}
+    });
     form.appendChild(send);body.appendChild(form);
   }else core.topics.forEach(function(topic){var b=btn(topic.label,function(){ask(topic,false);});b.disabled=chatBusy;body.appendChild(b);});
   var controls=el('div','bd-controls');

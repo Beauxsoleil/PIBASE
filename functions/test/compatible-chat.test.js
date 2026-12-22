@@ -142,7 +142,7 @@ test('production pin is the owner-confirmed exact host and path',()=>{
   ]){
     assert.equal(readLiveProfile(JSON.stringify({...sample,endpoint})),null,endpoint);
   }
-  assert.equal(readLiveProfile(JSON.stringify({...sample,allowFreeform:true})).allowFreeform,false);
+  assert.equal(readLiveProfile(JSON.stringify({...sample,allowFreeform:true})).allowFreeform,true);
   assert.equal(readLiveProfile('{}'),null);
 });
 test('with a synthetic pin, only the exact host and exact path pass',()=>{
@@ -170,8 +170,9 @@ test('with a synthetic pin, only the exact host and exact path pass',()=>{
     assert.equal(readLiveProfile(JSON.stringify({...sample,endpoint}),pin),null,endpoint);
   }
   assert.equal(readLiveProfile(JSON.stringify({...sample,extra:'secret'}),pin),null);
-  // General Chat stays off even if a profile asks for free-form.
-  assert.equal(readLiveProfile(JSON.stringify({...sample,allowFreeform:true}),pin).allowFreeform,false);
+  for(const allowFreeform of [undefined,false,'true',1])
+    assert.equal(readLiveProfile(JSON.stringify({...sample,allowFreeform}),pin).allowFreeform,false);
+  assert.equal(readLiveProfile(JSON.stringify({...sample,allowFreeform:true}),pin).allowFreeform,true);
   // Malformed pins never validate.
   for(const badPin of [null,{},{host:'*.synthetic.invalid',path:'/v1/chat'},{host:'api.synthetic.invalid',path:'/'},{host:'api.synthetic.invalid',path:'v1/chat'}]){
     assert.equal(readLiveProfile(JSON.stringify(sample),badPin),null);

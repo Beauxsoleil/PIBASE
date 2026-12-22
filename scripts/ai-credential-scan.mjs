@@ -11,6 +11,8 @@ const files = [
   'ai-settings.js',
   'boudreaux-gateway.js',
   'boudreaux-core.js',
+  'boudreaux-review.js',
+  'functions/lib/tracker-context.js',
   'functions/lib/boudreaux-demo.js',
   'functions/lib/compatible-chat.js',
   'functions/lib/live-profile.js',

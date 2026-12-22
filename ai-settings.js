@@ -18,7 +18,13 @@ const gateway = httpsCallable(getFunctions(app, 'us-central1'), 'aiGateway');
 
 function publishOwner(status) {
   const capability = status?.capabilities?.boudreaux_ai;
+  const ready = status?.live?.enabled === true && status.live.lastTestOk === true &&
+    status.live.freeformAvailable === true;
+  const enabled = key => ready && status.capabilities?.[key]?.enabled === true;
   const value = Object.freeze({
+    metricsChatReady: enabled('chat_metrics') && enabled('aggregate_metrics') && enabled('boudreaux_chat'),
+    redactedReady: enabled('applicant_redacted'),
+    identifiableReady: enabled('applicant_identifiable'),
     verified: !!status,
     demoAvailable: capability?.implemented === true,
     demoEnabled: !!(status?.enabled && !status?.killSwitch && capability?.enabled),
@@ -125,6 +131,17 @@ function render(body, status, message) {
       actions.append(general);
     }
   }
+  for (const key of ['chat_metrics','applicant_redacted','applicant_identifiable']) {
+    const cap=status.capabilities?.[key];
+    if (!cap?.implemented) continue;
+    const button=el('button','btn btn-secondary',(cap.enabled?'Disable · ':'Enable · ')+cap.description);
+    button.type='button';
+    button.disabled=!cap.enabled && status.live?.freeformAvailable!==true;
+    button.addEventListener('click',()=>act(body,{action:'setCapability',capability:key,enabled:!cap.enabled}));
+    actions.append(button);
+  }
+  if(status.capabilities?.chat_metrics) body.append(el('div','helper',
+    'Tracker questions require an approved free-form profile and a passing live test. Chat with metrics also requires General chat and aggregate metrics. Identifiable mode can send names, contact details, waiver status and note text. Review each send.'));
   const note = el('div', null, message || '');
   note.style.cssText = 'font-size:.72rem;color:var(--teal);min-height:1em;';
   actions.append(toggle, testBtn, kill, note);

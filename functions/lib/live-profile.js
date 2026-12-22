@@ -41,8 +41,8 @@ function readLiveProfile(raw, pin = {host: APPROVED_HOST, path: APPROVED_PATH}) 
     const allowed = new Set(['approved','endpoint','model','auth','authHeader',
       'maxOutputTokens','tokenField','allowFreeform','revision']);
     if (Object.keys(profile).some(k => !allowed.has(k))) return null;
-    // General Chat stays off: free-form is never enabled by the profile.
-    return Object.freeze({...profile, allowFreeform: false});
+    // Only explicit boolean approval can enable free-form capabilities.
+    return Object.freeze({...profile, allowFreeform: profile.allowFreeform === true});
   } catch { return null; }
 }
 

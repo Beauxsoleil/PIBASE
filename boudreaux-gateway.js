@@ -48,3 +48,15 @@ export async function requestAggregate(metrics) {
   }
   return {text:result.data.text, truncated:result.data.truncated === true};
 }
+
+// Called only from the single-use review dialog. No history or record IDs.
+export async function requestReviewed(action, snapshot) {
+  const user=auth.currentUser;
+  if (!user || user.isAnonymous || !['chatMetrics','askRedacted','askIdentifiable'].includes(action))
+    throw new Error('Review unavailable.');
+  const {question,context}=snapshot;
+  const result=await gateway({action,question,context,confirmed:true});
+  if (auth.currentUser!==user || result.data?.mock!==false || typeof result.data.text!=='string')
+    throw new Error('Review unavailable.');
+  return {text:result.data.text,truncated:result.data.truncated===true};
+}
