@@ -6,7 +6,7 @@
 //   check (role === 'owner', enabled === true, non-anonymous provider),
 //   mirroring owner() in security/muse/firestore.rules. Assistant, kiosk,
 //   reviewer, and SURVEY sync roles can never invoke the gateway.
-// - No applicant collection reads or app-data context. The separately gated
+// - No applicant collection reads. Only validated aggregate counts in metrics mode. The separately gated
 //   non-sensitive conversation route accepts manually entered text only.
 //   Input checks are not a complete protected-information classifier.
 // - No prompt or response content is logged or persisted. Usage records
@@ -15,6 +15,7 @@
 //   separately reviewed server-side secret profile and host.
 // - No fallback to any commercial AI service.
 
+const { aggregatePrompt } = require('./aggregate-metrics');
 const { getTopic, SYSTEM_PROMPT } = require('./boudreaux-demo');
 const { ChatTransportError } = require('./compatible-chat');
 const { validateConversation } = require('./freeform-chat');
@@ -34,6 +35,7 @@ const CAPABILITIES = Object.freeze({
   connection_test: { implemented: true, description: 'Fixed-message connection test' },
   boudreaux_ai: { implemented: true, description: 'Boudreaux fixed-topic mock demonstration; no live AI' },
   boudreaux_live: { implemented: true, description: 'Separate authorized fixed-topic live replies' },
+  aggregate_metrics: { implemented: true, description: 'Owner-confirmed operational counts only' },
   boudreaux_chat: { implemented: true, description: 'General conversation only with separate non-sensitive free-form approval' },
   recruiting_briefing: { implemented: false, description: 'Daily recruiting briefings' },
   mission_analysis: { implemented: false, description: 'Mission progress analysis' },
@@ -199,6 +201,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
       boudreauxDemo: ['action', 'topic'],
       testLiveConnection: ['action'],
       boudreauxLive: ['action', 'topic'],
+      aggregateMetrics: ['action', 'metrics'],
       boudreauxChat: ['action','message','history','confirmPublic'],
       generate: ['action', 'capability', 'prompt'],
     };
@@ -292,7 +295,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
         if (data.enabled && !CAPABILITIES[data.capability].implemented) {
           throw new GatewayError('failed-precondition', 'Capability is not implemented yet.');
         }
-        if (data.enabled && data.capability === 'boudreaux_live' && !liveAvailable) {
+        if (data.enabled && ['boudreaux_live', 'aggregate_metrics'].includes(data.capability) && !liveAvailable) {
           throw new GatewayError('failed-precondition','Live provider is not configured or authorized.');
         }
         if(data.enabled && data.capability==='boudreaux_chat' && !freeformAvailable) {
@@ -369,11 +372,20 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
 
       case 'testLiveConnection':
       case 'boudreauxLive':
+      case 'aggregateMetrics':
       case 'boudreauxChat': {
         assertLive();
         const testing = data.action === 'testLiveConnection';
         const chatting = data.action === 'boudreauxChat';
-        const topic = testing || chatting ? null : getTopic(data.topic);
+        const aggregate = data.action === 'aggregateMetrics';
+        let metricsPrompt;
+        if (aggregate) {
+          assertRunnable(config, 'aggregate_metrics');
+          metricsPrompt = aggregatePrompt(data.metrics);
+          if (!metricsPrompt) throw new GatewayError('invalid-argument', 'Invalid operational counts.');
+          validatePrompt(metricsPrompt, config);
+        }
+        const topic = testing || chatting || aggregate ? null : getTopic(data.topic);
         let conversation=null;
         if(chatting){
           if(!freeformAvailable)throw new GatewayError('failed-precondition','Free-form chat data scope is not configured or approved.');
@@ -381,7 +393,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
           conversation=validateConversation(data);
           if(!conversation || conversation.prompt.length+conversation.history.reduce((n,m)=>n+m.content.length,0)>config.limits.maxPromptChars)throw new GatewayError('invalid-argument','Use only non-sensitive chat text within the size limits; remove identifiers and confirm the data scope.');
         }
-        else if(!testing && !topic)throw new GatewayError('invalid-argument','Unknown live topic.');
+        else if(!testing && !aggregate && !topic)throw new GatewayError('invalid-argument','Unknown live topic.');
         if (!testing && (!currentTest() || config.lastLiveTestOk !== true)) {
           throw new GatewayError('failed-precondition','Test the live connection first.');
         }
@@ -389,18 +401,27 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
         if (!rate.allowed) throw new GatewayError('resource-exhausted','AI gateway rate limit reached. Try again later.');
         // Test and topics use server-authored messages. Separately approved
         // conversation receives only manually entered, bounded chat text.
-        // No local pipeline context reaches the transport; replies are text.
+        // Audit only attempts reaching the provider, including failed attempts.
+        const auditAggregate = ok => {
+          const timestamp = new Date(now()).toISOString();
+          return store.saveConfig({
+            lastAggregate: { capability: 'aggregate_metrics', timestamp, ok },
+            usage: { totalRequests: config.usage.totalRequests + 1, lastRequestAt: timestamp }
+          });
+        };
         let result;
         try {
           result = await liveProvider.generate({
-            system: testing ? 'Reply with OK to the synthetic connectivity test.' : SYSTEM_PROMPT,
-            prompt: testing ? CONNECTION_TEST_MESSAGE : chatting ? conversation.prompt : topic.prompt,
+            system: aggregate ? 'Interpret aggregate recruiting workload and mission progress only. Be concise.' :
+              testing ? 'Reply with OK to the synthetic connectivity test.' : SYSTEM_PROMPT,
+            prompt: aggregate ? metricsPrompt : testing ? CONNECTION_TEST_MESSAGE : chatting ? conversation.prompt : topic.prompt,
             ...(chatting?{history:conversation.history}:{})
           });
           if (result?.mock !== false || typeof result.text !== 'string' || !result.text.trim()) {
             throw new GatewayError('unavailable','Live provider returned an unexpected reply.');
           }
         } catch (err) {
+          if (aggregate) await auditAggregate(false);
           if (testing) await store.saveConfig({lastLiveTestOk:false,lastLiveTestAt:new Date(now()).toISOString(),lastLiveTestRevision:revision});
           throw sanitizeError(err);
         }
@@ -411,7 +432,8 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
           await store.saveConfig({lastLiveTestOk:true,lastLiveTestAt:config.lastLiveTestAt,lastLiveTestRevision:revision,usage});
           return {...statusView(),test:{ok:true,mock:false}};
         }
-        await store.saveConfig({usage});
+        if (aggregate) await auditAggregate(true);
+        else await store.saveConfig({usage});
         // Do not return private profile metadata (including model ID) to clients.
         return {text:result.text,model:'live',mock:false,truncated:result.truncated===true};
       }

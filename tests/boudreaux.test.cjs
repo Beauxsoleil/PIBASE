@@ -49,3 +49,93 @@ test('fixed IDs and explicitly confirmed chat use separate callables; kiosk and 
   assert.match(read('index.html'),/boudreaux-core\.js.*\n<script defer src="\.\/boudreaux-mobile\.js"/);
   assert.doesNotMatch(read('service-worker.js'),/boudreaux-gateway\.js|ai-settings\.js/);
 });
+
+test('briefing windows, folder counts, FY pace and exact outbound allowlist',()=>{
+  const data={active:8,enlisted:3,previousFY:7,cowards:6,highPriority:4,needsReview:2,missingDue:1,
+    stages:{'New Lead':1,'Initial Appointment':1,'Packet Prep':1,'Processing Authorized':1,
+      'Processing Scheduled':1,Waiver:1,'Q&E':1,Other:1},
+    items:['2026-12-15','2026-12-16','2026-12-17','2026-12-23','2026-12-24','2027-01-15','2027-01-16']
+      .map(due=>({due,name:'private',id:'private',action:'private'})),
+    target:12,fiscalYear:2027,monthly:{month:'2026-12',target:2,confirmed:3},
+    events:[{date:'2026-11-16',leads:100},{date:'2026-11-17',leads:4,appointments:3,notes:'private'},
+      {start:'2026-12-16',qualified:2,contracts:1,poc:'private'},{date:'2026-12-17',contracts:20}]};
+  const summary=core.summarize(data,today);
+  assert.deepEqual([summary.dueNext7,summary.dueNext30,summary.highPriority,summary.cowards,summary.previousFY],[2,4,4,6,7]);
+  assert.equal(summary.fiscal.percent,25);
+  assert.equal(summary.fiscal.pace.toFixed(1),'0.9');
+  const metrics=core.aggregateMetrics(summary);
+  assert.ok(Object.isFrozen(metrics));
+  assert.deepEqual(metrics,{active:8,stageEarly:2,stageProcessing:4,stageQE:1,stageEnlisted:3,
+    overdue:1,dueToday:1,dueNext7:2,missingActionOrDate:1,stale30:2,
+    monthlyTarget:2,monthlyConfirmed:3,monthlyRemaining:0,fyTarget:12,fyEnlisted:3,fyRemaining:9,
+    events:2,leads:4,appointments:3,qualified:2,contracts:1});
+});
+test('missing mission and event data are omitted, loaded empty events count as zero',()=>{
+  const metrics=core.aggregateMetrics(core.summarize({},today));
+  assert.equal(Object.keys(metrics).length,10);
+  assert.ok(Object.values(metrics).every(n=>n===0));
+  const summary=core.summarize({events:[],target:1,enlisted:2,fiscalYear:2026},today);
+  assert.equal(summary.fiscal.remaining,0);
+  assert.equal(summary.fiscal.pace,null);
+  assert.equal(core.aggregateMetrics(summary).events,0);
+});
+
+test('phone preview is single-use, invalidated on refresh and never mixed with chat',async()=>{
+  const vm=require('node:vm');
+  class Element {
+    constructor(){
+      this.children=[];
+      this.style={};
+      this.classList={add(){},remove(){},toggle(){},contains(){return false;}};
+    }
+    appendChild(child){this.children.push(child);}
+    replaceChildren(){this.children=[];}
+    setAttribute(){}
+    addEventListener(event,fn){this[event]=fn;}
+    all(){return [this,...this.children.flatMap(child=>child.all())];}
+  }
+  const document={body:new Element(),head:new Element(),getElementById:()=>new Element(),
+    querySelector:()=>null,createElement:()=>new Element(),addEventListener(){}};
+  const listeners={}, calls=[];
+  const window={PibaseBoudreauxCore:core,innerWidth:390,setInterval(){},dispatchEvent(){},
+    addEventListener:(name,fn)=>{listeners[name]=fn;}};
+  const notice='Reply was cut off. Try the topic again.';
+  const bridge={requestAggregate:async metrics=>{
+    calls.push(metrics);
+    return {text:'synthetic reply',truncated:calls.length===1};
+  }};
+  const source=fs.readFileSync(path.join(__dirname,'../boudreaux-mobile.js'),'utf8');
+  vm.runInNewContext(source.replaceAll("import('./boudreaux-gateway.js')",'Promise.resolve(mockBridge)'),
+    {window,document,mockBridge:bridge,location:{pathname:'/'},Image:class {},Event});
+  const refresh=()=>listeners['pibase:boudreaux-data']({detail:{ready:true,active:2,items:[]}});
+  const find=text=>document.body.all().find(n=>n.textContent===text);
+  const review=()=>find('Review counts for STARK');
+  const confirm=()=>find('Confirm and send once');
+  refresh();
+  document.body.all().find(n=>n.id==='boudreauxLaunch').click();
+  assert.equal(review(),undefined);
+  listeners['pibase:ai-owner']({detail:{verified:true,aggregateReady:true}});
+  review().click();
+  find('Cancel').click();
+  review().click();
+  const stale=confirm();
+  refresh();
+  await stale.click();
+  assert.equal(calls.length,0);
+  review().click();
+  const shown=Object.fromEntries(document.body.all().filter(n=>n.className==='bd-row')
+    .map(n=>[n.children[0].textContent,Number(n.children[1].textContent)]));
+  const submit=confirm();
+  await Promise.all([submit.click(),submit.click()]);
+  assert.deepEqual(calls,[shown]);
+  assert.ok(find('synthetic reply'));
+  assert.ok(find(notice));
+  assert.equal(confirm(),undefined);
+  find('Back to Briefing').click();
+  review().click();
+  assert.equal(calls.length,1);
+  await confirm().click();
+  assert.equal(calls.length,2);
+  assert.ok(find('synthetic reply'));
+  assert.equal(find(notice),undefined);
+});

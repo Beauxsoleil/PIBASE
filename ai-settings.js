@@ -23,6 +23,8 @@ function publishOwner(status) {
     demoAvailable: capability?.implemented === true,
     demoEnabled: !!(status?.enabled && !status?.killSwitch && capability?.enabled),
     liveAvailable: status?.live?.available === true,
+    aggregateReady: status?.live?.enabled === true && status.live.lastTestOk === true &&
+      status.capabilities?.aggregate_metrics?.enabled === true,
     liveReady: status?.live?.enabled === true && status?.live?.lastTestOk === true,
     freeformAvailable:status?.live?.freeformAvailable===true,
     freeformReady: status?.live?.freeformEnabled===true && status?.live?.lastTestOk===true,
@@ -67,6 +69,7 @@ function render(body, status, message) {
     ['Emergency kill switch', status.killSwitch ? 'ON' : 'Off'],
     ['Live provider', !status.live?.available ? 'Not authorized/configured' : status.live.enabled ? 'Enabled' : 'Disabled'],
     ['Live connection test', status.live?.lastTestOk === true ? 'Passed' : status.live?.lastTestOk === false ? 'Failed' : 'Not tested'],
+    ['Aggregate metrics',status.capabilities?.aggregate_metrics?.enabled ? 'Enabled' : 'Disabled'],
     ['General chat',status.live?.freeformAvailable!==true?'Not approved/configured':status.live.freeformEnabled?'Enabled':'Disabled'],
     ['Usage', `${status.usage.totalRequests} requests · ${status.usage.totalTests} tests`],
     ['Limits', `${status.limits.perMinute}/min · ${status.limits.perDay}/day · ${status.limits.maxPromptChars} chars max`],
@@ -107,6 +110,14 @@ function render(body, status, message) {
     liveTest.disabled = !status.live.enabled;
     liveTest.addEventListener('click', () => act(body,{action:'testLiveConnection'},'Live connection test passed.'));
     actions.append(liveToggle,liveTest);
+    const metrics = status.capabilities?.aggregate_metrics;
+    if (metrics?.implemented) {
+      const button = el('button','btn btn-secondary',metrics.enabled ? 'Disable aggregate metrics' : 'Enable aggregate metrics');
+      button.type = 'button';
+      button.addEventListener('click', () => act(body,{action:'setCapability',capability:'aggregate_metrics',enabled:!metrics.enabled}));
+      actions.append(button);
+      body.append(el('div','helper','Fixed topics send no Tracker data. Aggregate metrics requires live topics and a current test. Review and confirm pipeline and mission counts in Briefing before each send.'));
+    }
     if(status.live.freeformAvailable===true){
       const general=el('button','btn btn-secondary',status.capabilities?.boudreaux_chat?.enabled?'Disable general chat':'Enable general chat');
       general.type='button';

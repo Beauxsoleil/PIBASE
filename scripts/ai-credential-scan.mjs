@@ -17,6 +17,7 @@ const files = [
   'functions/lib/freeform-chat.js',
   'functions/index.js',
   'functions/lib/gateway.js',
+  'functions/lib/aggregate-metrics.js',
   'functions/lib/store.js',
   'functions/.env.example',
   'docs/genai-mil-ai.md',

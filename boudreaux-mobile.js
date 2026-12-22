@@ -1,4 +1,4 @@
-/* Boudreaux v3: mobile companion with local briefing and owner-only mock chat. */
+/* Boudreaux v3: mobile companion with local briefing and owner-only AI controls. */
 (function(){
 'use strict';
 if(!/\/(?:index\.html)?$/.test(location.pathname)||window.__PIBASE_BOUDREAUX_MOBILE__)return;
@@ -14,6 +14,7 @@ var aiStatus=window.__PIBASE_BOUDREAUX_STATUS__||{},chat=[],chatBusy=false,chatE
 function resetChat(){chatEpoch++;chat=[];chatBusy=false;chatError='';lastTopic=null;copyNotice='';chatDraft='';chatAcknowledged=false;}
 window.addEventListener('pibase:ai-owner',function(e){
   aiStatus=e.detail||{};
+  if(!aiStatus.verified||!aiStatus.aggregateReady) metricsReview=null;
   if(!aiStatus.verified||(chatMode==='conversation'?!aiStatus.freeformReady:chatMode==='live'?!aiStatus.liveReady:!aiStatus.demoEnabled)){resetChat();chatMode='mock';}
   if(!aiStatus.verified&&tab==='chat')tab='brief';
   if(panelOpen)renderPanel();
@@ -23,8 +24,8 @@ function play(name,duration){if(!poses[name])return;current=name;until=Date.now(
 function frame(i){if(!sprite)return;sprite.style.backgroundPosition=(i%4*100/3)+'% '+(Math.floor(i/4)*50)+'%';}
 function onList(){return ['listScreen','leadsScreen'].some(function(id){var n=document.getElementById(id);return n&&!n.classList.contains('hidden');});}
 function renderVisibility(){var focused=document.querySelector('input:focus,textarea:focus,select:focus');var show=onList()&&!document.hidden&&!prefs.hidden&&window.innerWidth<800&&(!focused||host.contains(focused));host.hidden=!show;if(!show&&panelOpen)closePanel();}
-function closePanel(){panelOpen=false;panel.hidden=true;launcher.setAttribute('aria-expanded','false');host.classList.remove('bd-panel-open');}
-function openPanel(){panelOpen=true;panel.hidden=false;launcher.setAttribute('aria-expanded','true');host.classList.add('bd-panel-open');renderPanel();play('salute',1200);}
+function closePanel(){metricsReview=null;panelOpen=false;panel.hidden=true;launcher.setAttribute('aria-expanded','false');host.classList.remove('bd-panel-open');}
+function openPanel(){window.dispatchEvent(new Event('pibase:boudreaux-request-data'));panelOpen=true;panel.hidden=false;launcher.setAttribute('aria-expanded','true');host.classList.add('bd-panel-open');renderPanel();play('salute',1200);}
 function btn(label,action){var b=el('button','bd-btn',label);b.type='button';b.addEventListener('click',action);return b;}
 function line(text){return el('p','bd-copy',text);}
 function row(label,value){var r=el('div','bd-row');r.appendChild(el('span','',label));r.appendChild(el('strong','',String(value)));return r;}
@@ -90,7 +91,7 @@ function renderChat(body){
     });body.appendChild(modes);
   }
   body.appendChild(el('div','bd-status',isConversation?'Live general chat':isLive?'Live fixed-topic replies':aiStatus.demoEnabled?'Mock demonstration':'Demo disabled'));
-  body.appendChild(line(isConversation?'Enter only approved non-sensitive text. Do not include applicant names, contact information, medical/legal information, military-sensitive details or CUI. Recent chat turns may be sent; no pipeline data is attached.':isLive?'Only fixed generic prompts are sent. Applicant and mission information and conversation history stay out of the request.':'Fixed, non-sensitive topics only. No applicant or mission data is sent; replies are simulated, not live AI responses.'));
+  body.appendChild(line(isConversation?'Enter only approved non-sensitive text. Do not include applicant names, contact information, medical/legal information, military-sensitive details or CUI. Recent chat turns may be sent; no pipeline data is attached.':isLive?'Fixed topics send no Tracker data or history. To share pipeline and mission counts separately, use Briefing and confirm each send.':'Fixed, non-sensitive topics only. No applicant or mission data is sent; replies are simulated, not live AI responses.'));
   if(!aiStatus.liveAvailable)body.appendChild(line('Live provider is not configured or authorized.'));
   else if(!aiStatus.liveReady)body.appendChild(btn('Configure and test live topics',function(){navigate('ai-settings');}));
   else if(!aiStatus.freeformReady)body.appendChild(line('General chat requires separate approval and enablement.'));
@@ -127,19 +128,68 @@ function renderChat(body){
   body.appendChild(controls);
   if(copyNotice)body.appendChild(line(copyNotice));
 }
+var metricsReview=null;
+function renderMetrics(body,review){
+  panel.scrollTop=0;
+  body.appendChild(el('h3','bd-sub','STARK · aggregate metrics'));
+  if(review.reply){
+    body.appendChild(line(review.reply));
+    if(review.truncated)body.appendChild(line('Reply was cut off. Try the topic again.'));
+  }else if(review.busy){
+    body.appendChild(line('Interpreting counts…'));
+  }else{
+    body.appendChild(line('These are all the Tracker values STARK will receive. Mission counts are included when available. No records or chat history are sent.'));
+    body.appendChild(line(review.metrics.events===undefined?'Events unavailable and omitted.':'Events cover the last 30 days including today.'));
+    Object.entries(review.metrics).forEach(function(pair){body.appendChild(row(pair[0],pair[1]));});
+    body.appendChild(btn('Confirm and send once',async function(){
+      if(metricsReview!==review||review.busy||!aiStatus.verified||!aiStatus.aggregateReady)return;
+      review.busy=true;
+      renderPanel();
+      try{
+        var bridge=await import('./boudreaux-gateway.js');
+        if(metricsReview!==review||!aiStatus.verified||!aiStatus.aggregateReady)return;
+        var answer=await bridge.requestAggregate(review.metrics);
+        review.reply=answer.text;
+        review.truncated=answer.truncated;
+      }catch{
+        review.reply='Metrics unavailable. Check AI settings and review the counts again.';
+      }
+      if(metricsReview===review&&panelOpen)renderPanel();
+    }));
+  }
+  body.appendChild(btn(review.busy||review.reply?'Back to Briefing':'Cancel',function(){metricsReview=null;renderPanel();}));
+}
 function renderPanel(){
 panel.replaceChildren();
 var top=el('div','bd-head');top.appendChild(el('strong','', 'Boudreaux'));top.appendChild(btn('Close',closePanel));panel.appendChild(top);
-var tabs=el('div','bd-tabs'),tabList=[['brief','Briefing'],['actions','Actions'],['pet','Companion']];if(aiStatus.verified&&core)tabList.unshift(['chat','Chat']);tabList.forEach(function(pair){var b=btn(pair[1],function(){tab=pair[0];copyNotice='';renderPanel();});b.setAttribute('aria-pressed',String(tab===pair[0]));tabs.appendChild(b);});panel.appendChild(tabs);
+var tabs=el('div','bd-tabs'),tabList=[['brief','Briefing'],['actions','Actions'],['pet','Companion']];if(aiStatus.verified&&core)tabList.unshift(['chat','Chat']);tabList.forEach(function(pair){var b=btn(pair[1],function(){metricsReview=null;tab=pair[0];copyNotice='';renderPanel();});b.setAttribute('aria-pressed',String(tab===pair[0]));tabs.appendChild(b);});panel.appendChild(tabs);
 var body=el('div','bd-body');panel.appendChild(body);
 if(tab==='chat'&&aiStatus.verified&&core){
 renderChat(body);
 }else if(tab==='brief'){
+if(metricsReview){renderMetrics(body,metricsReview);return;}
 body.appendChild(line('Morning formation. Here is what needs your attention.'));
 if(!data.ready||!core){body.appendChild(line('Waiting for authorized pipeline data.'));return;}
 var summary=core.summarize(data);
+if(aiStatus.verified && aiStatus.aggregateReady && core.aggregateMetrics){
+  body.appendChild(btn('Review counts for STARK',function(){
+    var metrics=core.aggregateMetrics(core.summarize(data));
+    if(metrics)metricsReview={metrics:metrics};
+    renderPanel();
+  }));
+}else if(aiStatus.verified){
+  body.appendChild(btn('Configure aggregate metrics',function(){navigate('ai-settings');}));
+}
+body.appendChild(el('h3','bd-sub','Folders'));
+body.appendChild(row('Active',summary.active));
+body.appendChild(row('Enlisted',summary.enlisted));
+body.appendChild(row('Cowards',summary.cowards));
+body.appendChild(row('Previous FY',summary.previousFY));
+body.appendChild(el('h3','bd-sub','Active follow-ups'));
 body.appendChild(row('Overdue follow-ups',summary.overdue));body.appendChild(row('Due today',summary.dueToday));
-body.appendChild(row('Upcoming next actions',summary.upcoming));body.appendChild(row('Active applicants',summary.active));
+body.appendChild(row('Next 7 days',summary.dueNext7));
+body.appendChild(row('Next 30 days (includes next 7)',summary.dueNext30));
+body.appendChild(row('High priority',summary.highPriority));
 body.appendChild(row('Missing next action or date',summary.missingDue));body.appendChild(row('Needs review (30+ days)',summary.needsReview));
 body.appendChild(el('h3','bd-sub','Recommended priorities'));
 summary.priorities.forEach(function(p){body.appendChild(line('• '+p));});
@@ -152,7 +202,18 @@ if(summary.monthly){
   var progress=el('progress','bd-progress');progress.max=summary.monthly.target;progress.value=Math.min(summary.monthly.confirmed,summary.monthly.target);progress.setAttribute('aria-label','Monthly mission progress');body.appendChild(progress);
   body.appendChild(row('Remaining',summary.monthly.remaining));
 }else body.appendChild(line('No saved goal and confirmed count for this month.'));
-if(data.target)body.appendChild(line('FY '+(data.fiscalYear||'')+' mission target: '+data.target+'.'));
+var fy=summary.fiscal;
+body.appendChild(el('h3','bd-sub',fy?'FY '+fy.year+' mission':'Fiscal year mission'));
+if(fy){
+  body.appendChild(row('Enlisted / target',fy.enlisted+' / '+fy.target));
+  body.appendChild(row('Remaining',fy.remaining));
+  body.appendChild(row('Progress',fy.percent+'%'));
+  body.appendChild(row('Needed per month',fy.pace===null?'FY ended':fy.pace.toFixed(1)));
+}else body.appendChild(line('No fiscal year target available.'));
+if(summary.events){
+  body.appendChild(el('h3','bd-sub','Events · last 30 days'));
+  Object.entries(summary.events).forEach(function(pair){body.appendChild(row(pair[0],pair[1]));});
+}
 body.appendChild(el('h3','bd-sub','Active pipeline by stage'));
 summary.distribution.forEach(function(stage){body.appendChild(row(stage.stage,stage.count));});
 body.appendChild(line('Calculated locally from loaded records and saved mission settings. Calendar appointments and historical conversion rates are not inferred.')); 
@@ -245,7 +306,7 @@ launcher.addEventListener('click',function(){lastActivity=Date.now();panelOpen?c
 document.addEventListener('pointerdown',function(e){lastActivity=Date.now();if(panelOpen&&!host.contains(e.target))closePanel();},{passive:true});
 document.addEventListener('focusin',renderVisibility);document.addEventListener('focusout',function(){setTimeout(renderVisibility,150);});
 window.addEventListener('resize',renderVisibility);
-window.addEventListener('pibase:boudreaux-data',function(e){if(!e.detail)return;data=e.detail;if(!data.ready){template=null;copyNotice='';} if(panelOpen&&tab==='brief')renderPanel();});
+window.addEventListener('pibase:boudreaux-data',function(e){if(!e.detail)return;data=e.detail;metricsReview=null;if(!data.ready){template=null;copyNotice='';} if(panelOpen&&tab==='brief')renderPanel();});
 window.addEventListener('pibase:boudreaux-celebrate',function(){if(!prefs.quiet)play('celebrate',2000);});
 window.addEventListener('offline',function(){if(!prefs.quiet)play('think',2500);});
 window.addEventListener('online',function(){if(!prefs.quiet)play('talk',2000);});
