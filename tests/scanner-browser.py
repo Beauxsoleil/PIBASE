@@ -1,5 +1,5 @@
 """Synthetic local-only Playwright smoke test. Run from repository root."""
-import os, threading, base64
+import os, threading, base64, subprocess
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from playwright.sync_api import sync_playwright
@@ -14,7 +14,7 @@ class Static(BaseHTTPRequestHandler):
         body=b''
         if path=='test':
             body=b'<meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#183027"></body>'
-        elif path in ['pibase-util.js','service-worker.js','scanner/fields.js','scanner/scan.js','scanner/worker.js',
+        elif path in ['pibase-util.js','service-worker.js','scanner/fields.js','scanner/scan.js','scanner/vision.js','scanner/worker.js',
                       'scanner/ocr-v1/tesseract-core-lstm.js','scanner/ocr-v1/tesseract-core-lstm.wasm','scanner/ocr-v1/eng.traineddata']:
             body=Path(path).read_bytes()
             if path=='service-worker.js':
@@ -44,7 +44,14 @@ with sync_playwright() as pw:
       if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.oncontrollerchange=r);
       const scanner=await import('/scanner/scan.js');
       window.owner=false;window.writes=[];window.saved=0;window.rows=[];
-      window.start=()=>scanner.openScanner({authorized:()=>owner,records:()=>rows,
+      window.sends=[];window.enabled=false;
+      window.start=()=>scanner.openScanner({
+        visionReady:()=>enabled,
+        sendVision:async image=>{
+          sends.push(image);
+          if(window.rejectVision)throw Error('mock rejection');
+          return {name:'Casey Example',phone:'208-555-0142',age:'21',email:'casey@example.org',generalArea:'Burley'};
+        },authorized:()=>owner,records:()=>rows,
         save:async fields=>{writes.push(fields);if(window.fail)throw Error();await new Promise(r=>setTimeout(r,120));},
         done:()=>saved++});
       window.logout=()=>{owner=false;scanner.releaseScanner()};
@@ -97,18 +104,63 @@ with sync_playwright() as pw:
     page.click('#resetCrop')
     assert page.evaluate("document.querySelector('canvas').width===1100")
     assert values==expected
+    assert not page.is_visible('#readVision')
     page.click('#exitScan')
     assert not page.locator('dialog').count()
+    page.evaluate('enabled=true')
     ctx.set_offline(True)
     page.evaluate('start()')
     assert upload('rotated')==expected
-    assert page.is_disabled('#saveCard')
+    assert page.is_disabled('#saveCard') and page.is_disabled('#readVision')
     ctx.set_offline(False)
     assert upload('dim')==expected
     upload('hand')
     assert upload('incomplete')==[expected[0],'','','','']
     assert upload('malicious')[:3]==['','','']
-    page.evaluate("rows=[{phone:'+1 (208) 555-0142'}]")
+    assert not page.evaluate('sends.length')
+    page.evaluate('''()=>{
+      const c=document.querySelector('#cardScan canvas');
+      c.width=2000;c.height=1000;
+      const g=c.getContext('2d');g.fillStyle='white';g.fillRect(0,0,2000,1000);
+      g.fillStyle='black';g.font='70px cursive';g.fillText('Synthetic card',100,100);
+    }''')
+    preview=page.locator('dialog[aria-label="Review photo for GenAI.mil"]')
+    confirm=preview.get_by_text('Confirm send once')
+    page.click('#readVision')
+    confirm.wait_for()
+    assert not page.evaluate('sends.length')
+    preview.get_by_text('Cancel',exact=True).click()
+    assert not page.evaluate('sends.length')
+    page.fill('[aria-label="Name"]','Manual Name')
+    page.evaluate('rejectVision=true')
+    page.click('#readVision')
+    confirm.click()
+    page.wait_for_function("document.querySelector('#visionInfo').textContent.includes('Live Text')")
+    assert not page.is_disabled('#saveCard') and page.evaluate('sends.length')==1
+    page.evaluate('rejectVision=false')
+    page.click('#readVision')
+    confirm.wait_for()
+    assert page.evaluate('sends.length')==1
+    page.wait_for_function("document.querySelector('dialog img').naturalWidth===1600")
+    photo=preview.locator('img').get_attribute('src')
+    assert photo.startswith('data:image/jpeg;base64,')
+    raw=base64.b64decode(photo.split(',')[1])
+    assert len(raw)<=1500000 and b'Exif' not in raw
+    subprocess.run(['node','-e',"if(!require('./functions/lib/lead-card-vision').validImage(require('fs').readFileSync(0,'utf8')))process.exit(1)"],input=photo,text=True,check=True)
+    confirm.evaluate('(b)=>{b.click();b.click()}')
+    preview.wait_for(state='detached')
+    assert page.evaluate('sends.length')==2 and page.evaluate('sends[1]')==photo
+    assert page.input_value('[aria-label="Name"]')=='Manual Name'
+    assert page.input_value('[aria-label="Phone"]')==expected[1]
+    assert 'Verify AI' in page.inner_text('#scanFields')
+    assert not page.evaluate('writes.length')
+    page.evaluate("rows=[{phone:'+1 (208) 555-0142'}];dispatchEvent(new Event('online'))")
+    assert page.is_disabled('#saveCard')
+    page.click('#readVision')
+    confirm.wait_for()
+    page.evaluate("enabled=false;dispatchEvent(new Event('pibase:ai-owner'))")
+    assert not preview.count() and page.evaluate('sends.length')==2
+    assert not page.is_visible('#readVision')
     upload('printed')
     assert page.is_disabled('#saveCard')
     page.evaluate('logout()')

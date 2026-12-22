@@ -22,6 +22,7 @@ function publishOwner(status) {
     status.live.freeformAvailable === true;
   const enabled = key => ready && status.capabilities?.[key]?.enabled === true;
   const value = Object.freeze({
+    visionReady: enabled('lead_card_vision'),
     metricsChatReady: enabled('chat_metrics') && enabled('aggregate_metrics') && enabled('boudreaux_chat'),
     redactedReady: enabled('applicant_redacted'),
     identifiableReady: enabled('applicant_identifiable'),
@@ -130,6 +131,15 @@ function render(body, status, message) {
       general.addEventListener('click',()=>act(body,{action:'setCapability',capability:'boudreaux_chat',enabled:!status.capabilities?.boudreaux_chat?.enabled}));
       actions.append(general);
     }
+  }
+  const vision=status.capabilities?.lead_card_vision;
+  if(vision?.implemented){
+    const button=el('button','btn btn-secondary',vision.enabled?'Disable lead card vision':'Enable lead card vision');
+    button.type='button';
+    button.disabled=!vision.enabled && !(status.live?.enabled && status.live.freeformAvailable && status.live.lastTestOk===true);
+    button.addEventListener('click',()=>act(body,{action:'setCapability',capability:'lead_card_vision',enabled:!vision.enabled}));
+    actions.append(button);
+    body.append(el('div','helper','Lead card vision sends the photo you confirm to GenAI.mil, including everything visible in the crop. PIBASE does not store the image. Requires connectivity, an approved free-form profile and a passing live test.'));
   }
   for (const key of ['chat_metrics','applicant_redacted','applicant_identifiable']) {
     const cap=status.capabilities?.[key];

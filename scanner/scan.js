@@ -4,7 +4,7 @@ let active;
 export function releaseScanner(){active?.();}
 const labels={name:'Name',phone:'Phone',email:'Email',age:'Age',generalArea:'General area'};
 
-export function openScanner({authorized,records,save,done}){
+export function openScanner({authorized,records,save,done,visionReady=()=>false,sendVision}){
   if(active || !authorized())return;
   const dialog=document.createElement('dialog');
   dialog.id='cardScan';
@@ -39,7 +39,7 @@ export function openScanner({authorized,records,save,done}){
     @media(max-width:630px){#cardScan .grid{grid-template-columns:1fr;gap:2px}#cardScan canvas{max-height:25dvh}#cardScan{padding:13px}}
     </style>
     <header><h2 id="scanTitle">Scan lead card</h2><button id="exitScan">Cancel</button></header>
-    <p>Photo stays on device. Crop out sensitive sections. Only confirmed fields go to Tracker.</p>
+    <p>Printed OCR stays on this device. Crop out sensitive details. Review fields before saving to Tracker.</p>
     <div class="grid"><section>
       <div class="tools">
         <label class="pick primary"><span>Take photo</span><input type="file" capture="environment" accept="image/*"></label>
@@ -47,6 +47,11 @@ export function openScanner({authorized,records,save,done}){
       </div>
       <canvas width="400" height="220" aria-label="Cropped lead card"></canvas>
       <div class="tools"><button id="rotateCard">Rotate 90°</button><button id="readCard">Read printed card</button></div>
+      <div id="visionTools" hidden>
+        <button type="button" id="readVision">Read with AI</button>
+        <p>Requires internet. Only a confirmed photo goes to GenAI.mil.</p>
+        <p id="visionInfo" role="status"></p>
+      </div>
       <details><summary>Crop &amp; improve image</summary><div id="adjust"></div><button id="resetCrop">Reset adjustments</button></details>
       <p id="scanInfo" role="status"></p>
     </section><section>
@@ -60,7 +65,15 @@ export function openScanner({authorized,records,save,done}){
   const $=selector=>dialog.querySelector(selector);
   const canvas=$('canvas'),source=document.createElement('canvas'),info=$('#scanInfo'),warning=$('#scanWarning');
   const read=$('#readCard'),submit=$('#saveCard');
-  const inputs={},adjust={},suggested=new Set();
+  const inputs={},adjust={},suggested=new Set(),aiFields=new Set();
+  const vision=$('#readVision'),visionInfo=$('#visionInfo');
+  let dismissVision=null,visionBusy=false;
+  function resetVision(){
+    dismissVision?.();
+    dismissVision=null;
+    visionInfo.textContent='';
+    aiFields.clear();
+  }
   let worker,timer,objectURL,turn=0,generation=0,image=false,ready=false,reading=false,saving=false,closed=false;
   const current=()=>!closed && authorized();
   const values=()=>Object.fromEntries(keys.map(k=>[k,inputs[k].value.trim()]));
@@ -73,6 +86,7 @@ export function openScanner({authorized,records,save,done}){
   }
   function clearCard(keepReader=false){
     generation++;
+    resetVision();
     if(!keepReader)stop();
     if(objectURL)URL.revokeObjectURL(objectURL);
     objectURL=null;
@@ -86,6 +100,7 @@ export function openScanner({authorized,records,save,done}){
     closed=true;
     active=null;
     clearCard();
+    window.removeEventListener('pibase:ai-owner',refresh);
     window.removeEventListener('pagehide',close);
     window.removeEventListener('online',refresh);
     window.removeEventListener('offline',refresh);
@@ -100,7 +115,7 @@ export function openScanner({authorized,records,save,done}){
     for(const k of keys){
       const value=data[k],bad=value && !valid(k,value);
       invalid ||= !!bad;
-      const note=bad?'Check format':!value?(k==='name'?'Required':'Missing'):suggested.has(k)?'Verify OCR':'';
+      const note=bad?'Check format':!value?(k==='name'?'Required':'Missing'):aiFields.has(k)?'Verify AI':suggested.has(k)?'Verify OCR':'';
       inputs[k].parentElement.querySelector('small').textContent=note;
       inputs[k].toggleAttribute('data-warning',!!note);
     }
@@ -108,8 +123,10 @@ export function openScanner({authorized,records,save,done}){
     warning.textContent=!navigator.onLine?'Offline · review locally. Reconnect before saving.':
       matches.length?'Possible duplicate by name, phone or email. Check Tracker before adding.':
       invalid?'Correct highlighted formats or clear optional fields.':'';
-    read.disabled=!image||reading||!ready;
-    submit.disabled=!image||!navigator.onLine||reading||!data.name||invalid||matches.length>0;
+    $('#visionTools').hidden=!image||!visionReady();
+    vision.disabled=visionBusy||reading||!navigator.onLine;
+    read.disabled=!image||reading||!ready||visionBusy;
+    submit.disabled=visionBusy||!image||!navigator.onLine||reading||!data.name||invalid||matches.length>0;
   }
   function manual(){
     stop();
@@ -150,6 +167,7 @@ export function openScanner({authorized,records,save,done}){
   }
   function draw(){
     if(!image)return;
+    resetVision();
     if(reading)prepare();
     for(const k of suggested)inputs[k].value='';
     suggested.clear();
@@ -196,7 +214,7 @@ export function openScanner({authorized,records,save,done}){
     input.spellcheck=false;
     input.maxLength=120;
     input.setAttribute('aria-label',labels[k]);
-    input.oninput=()=>{suggested.delete(k);refresh();};
+    input.oninput=()=>{aiFields.delete(k);suggested.delete(k);refresh();};
     label.append(labels[k],badge,input);
     $('#scanFields').append(label);
     inputs[k]=input;
@@ -240,6 +258,38 @@ export function openScanner({authorized,records,save,done}){
   };
   $('#rotateCard').onclick=()=>{turn=(turn+1)%4;reset();};
   $('#resetCrop').onclick=reset;
+  vision.onclick=async()=>{
+    if(!image||!current()||vision.disabled||!visionReady()||saving)return;
+    visionBusy=true;
+    refresh();
+    const version=generation;
+    const allowed=()=>current() && generation===version && image && visionReady() && !saving;
+    const finish=result=>{
+      dismissVision=null;
+      visionBusy=false;
+      if(!current())return;
+      let added=0;
+      if(allowed() && result){
+        for(const key of keys){
+          if(inputs[key].value && !suggested.has(key))continue;
+          const value=result[key];
+          if(!valid(key,value))continue;
+          inputs[key].value=value;
+          suggested.add(key);
+          aiFields.add(key);
+          added++;
+        }
+      }
+      if(result!==undefined)visionInfo.textContent=added?'Check each AI suggestion against the card.':
+        'No usable AI result. Enter values manually or paste from Live Text.';
+      refresh();
+    };
+    try{
+      const {previewVision}=await import('./vision.js');
+      if(!allowed()||!navigator.onLine)return finish();
+      dismissVision=previewVision(canvas,allowed,sendVision,finish);
+    }catch{finish(false);}
+  };
   read.onclick=async()=>{
     if(read.disabled||!current())return;
     if(!worker){prepare(true);refresh();return;}
@@ -280,6 +330,7 @@ export function openScanner({authorized,records,save,done}){
   $('#exitScan').onclick=close;
   dialog.oncancel=e=>{e.preventDefault();if(!saving)close();};
   active=close;
+  window.addEventListener('pibase:ai-owner',refresh);
   window.addEventListener('pagehide',close);
   window.addEventListener('online',refresh);
   window.addEventListener('offline',refresh);
