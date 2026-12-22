@@ -136,7 +136,7 @@ test('invalid formats clear just the affected field',()=>{
 
 test('rejects duplicate canonical fields, missing keys, wrong types and oversized values',()=>{
   const json=JSON.stringify(fields);
-  for(const text of ['{}','null','[]','invalid','['+json+']','```json\n['+json+']\n```','prefix {} '+json,
+  for(const text of ['{}','null','[]','invalid','['+json+']','[null,'+json+']','Cards: [[], '+json+']','```json\n['+json+']\n```','prefix {} '+json,
     ...['name','n\\u0061me','fullName','phoneNumber','emailAddress','city','area'].map(key=>
       json.replace('{','{"'+key+'":null,')),
     ...[{age:-1},{age:121},{age:2.5},{age:'1234'},{phone:123},{name:'a'.repeat(121)},

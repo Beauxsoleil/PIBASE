@@ -24,7 +24,13 @@ const formats={
 // JSON.parse alone would silently overwrite duplicates, including escaped keys.
 function firstObject(text){
   const start=text.indexOf('{');
-  if(start<0 || /\[\s*$/.test(text.slice(0,start)))return null;
+  // Never select an entry from a list, even after a scalar or nested list.
+  let arrays=0;
+  for(let i=0;i<start;i++){
+    if(text[i]==='[')arrays++;
+    if(text[i]===']' && arrays)arrays--;
+  }
+  if(start<0 || arrays || text.startsWith('['))return null;
   const keys=[];
   let depth=0;
   for(let i=start;i<text.length;i++){
