@@ -80,9 +80,14 @@ function statusError(status) {
 function createCompatibleChat({profile, readSecret, transport = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT} = {}) {
   const checked = validateProfile(profile);
   const available = Boolean(checked && typeof readSecret === 'function' && typeof transport === 'function');
-  async function generate({system, prompt, history=[]} = {}) {
+  async function generate({system, prompt, history=[], image} = {}) {
     // No secret retrieval or network until the reviewed profile is present.
     if (!available) throw fail('failed-precondition', 'Live provider is not configured.');
+    if (image!==undefined && (!checked.freeformAllowed || !Array.isArray(history) || history.length || typeof image!=='string'))
+      throw fail('invalid-argument','Invalid vision request.');
+    const content=image===undefined ? prompt : [
+      {type:'text',text:prompt}, {type:'image_url',image_url:{url:image}}
+    ];
     if (typeof system !== 'string' || typeof prompt !== 'string' || !system.trim() ||
         !prompt.trim() || !Array.isArray(history) || history.length>6 || (history.length>0&&!checked.freeformAllowed) ||
         history.some((m,i)=>!m||typeof m.content!=='string'||m.role!==(i%2===0?'user':'assistant')) ||
@@ -101,7 +106,7 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
         signal: abort.signal,
         headers: {'Content-Type':'application/json','Accept':'application/json',[checked.authHeader]:checked.auth==='bearer'?'Bearer '+key:key},
         body: JSON.stringify({model:checked.model,messages:[
-          {role:'system',content:system},...history.map(m=>({role:m.role,content:m.content})),{role:'user',content:prompt}
+          {role:'system',content:system},...history.map(m=>({role:m.role,content:m.content})),{role:'user',content}
         ],stream:false,[checked.tokenField]:checked.maxOutputTokens})
       });
       if (!response.ok) {

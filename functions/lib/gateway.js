@@ -15,6 +15,7 @@
 //   separately reviewed server-side secret profile and host.
 // - No fallback to any commercial AI service.
 
+const vision = require('./lead-card-vision');
 const { reviewedTurn } = require('./tracker-context');
 const reviewedActions = new Map([
   ['chatMetrics','chat_metrics'], ['askRedacted','applicant_redacted'], ['askIdentifiable','applicant_identifiable']
@@ -39,6 +40,7 @@ const CAPABILITIES = Object.freeze({
   connection_test: { implemented: true, description: 'Fixed-message connection test' },
   boudreaux_ai: { implemented: true, description: 'Boudreaux fixed-topic mock demonstration; no live AI' },
   boudreaux_live: { implemented: true, description: 'Separate authorized fixed-topic live replies' },
+  lead_card_vision: { implemented:true, description:'Send a reviewed lead card photo to GenAI.mil' },
   aggregate_metrics: { implemented: true, description: 'Owner-confirmed operational counts only' },
   chat_metrics: { implemented:true, description:'Chat with reviewed aggregate metrics' },
   applicant_redacted: { implemented:true, description:'Ask about one redacted applicant' },
@@ -208,6 +210,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
       boudreauxDemo: ['action', 'topic'],
       testLiveConnection: ['action'],
       boudreauxLive: ['action', 'topic'],
+      leadCardVision: ['action','image','confirmed'],
       aggregateMetrics: ['action', 'metrics'],
       ...Object.fromEntries([...reviewedActions.keys()].map(action=>[action,['action','question','context','confirmed']])),
       boudreauxChat: ['action','message','history','confirmPublic'],
@@ -232,6 +235,11 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
     function assertLive() {
       if (!liveAvailable) throw new GatewayError('failed-precondition','Live provider is not configured or authorized.');
       assertRunnable(config,'boudreaux_live');
+    }
+    function assertVisionReady() {
+      assertLive();
+      if (!freeformAvailable || !revision || !currentTest() || config.lastLiveTestOk!==true)
+        throw new GatewayError('failed-precondition','Approve free-form access and test the current live profile first.');
     }
     const statusView = () => ({
       provider: PROVIDER_NAME,
@@ -309,6 +317,7 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
         if(data.enabled && ['boudreaux_chat',...reviewedActions.values()].includes(data.capability) && !freeformAvailable) {
           throw new GatewayError('failed-precondition','Free-form chat data scope is not configured or approved.');
         }
+        if(data.enabled && data.capability==='lead_card_vision') assertVisionReady();
         const capabilities = { ...config.capabilities, [data.capability]: data.enabled };
         const patch = {capabilities};
         if(data.capability === 'boudreaux_live'){
@@ -376,6 +385,32 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
         await store.saveConfig({ usage });
         // Response text is returned to the owner only; never logged/stored.
         return { text: topic.reply, model: 'mock', mock: true };
+      }
+
+      case 'leadCardVision': {
+        assertVisionReady();
+        assertRunnable(config,'lead_card_vision');
+        if(data.confirmed!==true || !vision.validImage(data.image))
+          throw new GatewayError('invalid-argument','Confirm a supported JPEG photo.');
+        validatePrompt(vision.system+vision.prompt,config);
+        const rate=await store.consumeRate(auth.uid,config.limits,now());
+        if(!rate.allowed) throw new GatewayError('resource-exhausted','AI gateway rate limit reached.');
+        let ok=false;
+        try {
+          const result=await liveProvider.generate({system:vision.system,prompt:vision.prompt,image:data.image});
+          const fields=result?.mock===false && !result.truncated && vision.parseFields(result.text);
+          if(!fields) throw new GatewayError('unavailable','Unable to read the card.');
+          ok=true;
+          return fields;
+        } catch {
+          throw new GatewayError('unavailable','Unable to read the card.');
+        } finally {
+          const timestamp=new Date(now()).toISOString();
+          await store.saveConfig({
+            lastVision:{capability:'lead_card_vision',timestamp,ok},
+            usage:{totalRequests:config.usage.totalRequests+1,lastRequestAt:timestamp}
+          });
+        }
       }
 
       case 'testLiveConnection':

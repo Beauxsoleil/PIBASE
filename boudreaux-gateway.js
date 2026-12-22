@@ -60,3 +60,12 @@ export async function requestReviewed(action, snapshot) {
     throw new Error('Review unavailable.');
   return {text:result.data.text,truncated:result.data.truncated===true};
 }
+
+// Only the reviewed crop enters this callable. Never retry automatically.
+export async function readLeadCard(image,current) {
+  const user=auth.currentUser;
+  if(!user || user.isAnonymous || !current())throw new Error('Vision unavailable.');
+  const result=await gateway({action:'leadCardVision',image,confirmed:true});
+  if(auth.currentUser!==user || !current())throw new Error('Vision unavailable.');
+  return result.data;
+}

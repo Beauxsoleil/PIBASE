@@ -287,6 +287,11 @@
     openScanner({
       authorized:()=>scanOwner(user)&&applicantsReady,
       records:()=>applicants,
+      visionReady:()=>scanOwner(user)&&window.__PIBASE_BOUDREAUX_STATUS__?.visionReady===true,
+      async sendVision(image,current){
+        const {readLeadCard}=await import('./boudreaux-gateway.js');
+        return readLeadCard(image,current);
+      },
       async save(fields,current){
         if(!current()||!navigator.onLine)throw new Error('offline');
         const snapshot=await getDocsFromServer(collection(db,'applicants'));
