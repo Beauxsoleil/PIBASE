@@ -7,6 +7,8 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const MAX_REPLY_CHARS = 16000;
 const MAX_PROMPT_CHARS = 4000;
 const REQUEST_TIMEOUT = 15000;
+const VISION_TIMEOUT = 60000;
+const VISION_MAX_TOKENS = 300;
 
 class ChatTransportError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -80,7 +82,7 @@ function statusError(status) {
   return fail('unavailable', 'AI provider is unavailable.');
 }
 
-function createCompatibleChat({profile, readSecret, transport = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT} = {}) {
+function createCompatibleChat({profile, readSecret, transport = globalThis.fetch, timeoutMs} = {}) {
   const checked = validateProfile(profile);
   const available = Boolean(checked && typeof readSecret === 'function' && typeof transport === 'function');
   async function generate({system, prompt, history=[], image} = {}) {
@@ -100,7 +102,9 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
     const vision=image!==undefined;
     let httpStatus,requested=false;
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), Math.min(REQUEST_TIMEOUT, Math.max(1,timeoutMs)));
+    const limit = vision ? VISION_TIMEOUT : REQUEST_TIMEOUT;
+    const tokens = vision ? Math.min(checked.maxOutputTokens, VISION_MAX_TOKENS) : checked.maxOutputTokens;
+    const timer = setTimeout(() => abort.abort(), Math.min(limit, Math.max(1, timeoutMs ?? limit)));
     try {
       const key = readSecret();
       if (typeof key !== 'string' || !key || /[\r\n]/.test(key)) {
@@ -113,7 +117,7 @@ function createCompatibleChat({profile, readSecret, transport = globalThis.fetch
         headers: {'Content-Type':'application/json','Accept':'application/json',[checked.authHeader]:checked.auth==='bearer'?'Bearer '+key:key},
         body: JSON.stringify({model:checked.model,messages:[
           {role:'system',content:system},...history.map(m=>({role:m.role,content:m.content})),{role:'user',content}
-        ],stream:false,[checked.tokenField]:checked.maxOutputTokens})
+        ],stream:false,[checked.tokenField]:tokens})
       });
       httpStatus=response.status;
       if (!response.ok) {

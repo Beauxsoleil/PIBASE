@@ -194,3 +194,19 @@ test('Tracker review requires explicit fields, previews exactly once and clears 
   find('Close').onclick();
   assert.equal(body.children.length,0);
 });
+
+test('only vision uses the extended callable deadline',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'..','boudreaux-gateway.js'),'utf8');
+  const calls=[];
+  const bridge={
+    app:{},auth:{currentUser:{}},getFunctions:()=>({}),
+    httpsCallable:(_,name,{timeout})=>async({action})=>{
+      calls.push([name,action,timeout]);
+      return {data:{mock:true,text:'ok'}};
+    }
+  };
+  require('node:vm').runInNewContext(source.replace(/^import .*$/gm,'').replace(/^export /gm,''),bridge);
+  await bridge.readLeadCard('synthetic',()=>true);
+  await bridge.requestDemo('plan_week');
+  assert.deepEqual(calls,[['aiGateway','leadCardVision',100000],['aiGateway','boudreauxDemo',25000]]);
+});

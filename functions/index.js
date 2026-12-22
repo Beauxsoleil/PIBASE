@@ -38,7 +38,8 @@ exports.aiGateway = onCall(
   {
     region: 'us-central1',
     secrets: [GENAI_MIL_API_KEY, GENAI_MIL_PROFILE],
-    timeoutSeconds: 30,
+    // Allow the 60s vision deadline plus preflight and outcome recording.
+    timeoutSeconds: 90,
     memory: '256MiB',
     maxInstances: 2,
     concurrency: 10,

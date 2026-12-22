@@ -148,11 +148,11 @@ with sync_playwright() as pw:
     page.click('#readVision')
     confirm.wait_for()
     assert page.evaluate('sends.length')==1
-    page.wait_for_function("document.querySelector('dialog img').naturalWidth===1600")
+    page.wait_for_function("document.querySelector('dialog img').naturalWidth===1024 && document.querySelector('dialog img').naturalHeight===512")
     photo=preview.locator('img').get_attribute('src')
     assert photo.startswith('data:image/jpeg;base64,')
     raw=base64.b64decode(photo.split(',')[1])
-    assert len(raw)<=1500000 and b'Exif' not in raw
+    assert len(raw)<250000 and b'Exif' not in raw
     subprocess.run(['node','-e',"if(!require('./functions/lib/lead-card-vision').validImage(require('fs').readFileSync(0,'utf8')))process.exit(1)"],input=photo,text=True,check=True)
     confirm.evaluate('(b)=>{b.click();b.click()}')
     preview.wait_for(state='detached')
@@ -164,8 +164,30 @@ with sync_playwright() as pw:
     assert not page.evaluate('writes.length')
     page.evaluate("rows=[{phone:'+1 (208) 555-0142'}];dispatchEvent(new Event('online'))")
     assert page.is_disabled('#saveCard')
+    # Force adaptive encoding with a deterministic, high-entropy synthetic crop.
+    page.evaluate('''()=>{
+      const c=document.querySelector('#cardScan canvas');
+      c.width=c.height=1024;
+      const g=c.getContext('2d'), pixels=g.createImageData(1024,1024);
+      let seed=123;
+      for(let i=0;i<pixels.data.length;i++){
+        seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        pixels.data[i]=i%4===3?255:seed>>>24;
+      }
+      g.putImageData(pixels,0,0);
+      window.qualities=[];
+      const original=HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL=function(type,q){
+        if(type==='image/jpeg')qualities.push(q);
+        return original.call(this,type,q);
+      };
+    }''')
     page.click('#readVision')
     confirm.wait_for()
+    assert page.evaluate('qualities.slice(0,3)')==[0.84,0.72,0.60]
+    assert page.evaluate('qualities.every(q=>q>=0.60 && q<=0.84)')
+    assert len(base64.b64decode(preview.locator('img').get_attribute('src').split(',')[1]))<250000
+    assert page.evaluate("document.querySelector('#cardScan canvas').width")==1024
     page.evaluate("enabled=false;dispatchEvent(new Event('pibase:ai-owner'))")
     assert not preview.count() and page.evaluate('sends.length')==2
     assert not page.is_visible('#readVision')

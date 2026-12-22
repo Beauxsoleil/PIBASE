@@ -82,6 +82,7 @@ test('compatible transport receives only server-authored instructions and exact 
   assert.deepEqual(await f.run(),fields);
   assert.equal(sent.url,'https://example.invalid/chat');
   assert.equal(sent.redirect,'error');
+  assert.equal(sent.body.max_tokens,300);
   assert.equal(sent.body.messages.length,2);
   const [system,user]=sent.body.messages;
   assert.equal(system.role,'system');
@@ -123,6 +124,47 @@ const marker='private-marker';
 const response=(content,finish_reason='stop')=>new Response(JSON.stringify({
   choices:[{message:{content},finish_reason}],extra:marker
 }));
+test('vision succeeds at 45s and aborts at 60s while text still aborts at 15s',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let signal,budget;
+  function provider(maxOutputTokens,delay){
+    return createCompatibleChat({
+      profile:{approved:true,endpoint:'https://example.invalid/chat',model:'mock',auth:'bearer',
+        allowFreeform:true,revision:'v1',maxOutputTokens,tokenField:'max_completion_tokens'},
+      readSecret:()=>marker,
+      transport:(_,opts)=>new Promise((resolve,reject)=>{
+        signal=opts.signal;
+        budget=JSON.parse(opts.body).max_completion_tokens;
+        signal.addEventListener('abort',()=>reject(Error(marker)),{once:true});
+        setTimeout(()=>resolve(response(JSON.stringify(fields))),delay);
+      })
+    });
+  }
+  const request={system:'test',prompt:'test'};
+  const slow=provider(200,45000).generate({...request,image});
+  assert.equal(budget,200);
+  t.mock.timers.tick(45000);
+  assert.equal(signal.aborted,false);
+  assert.equal((await slow).text,JSON.stringify(fields));
+
+  const live=provider(8192,65000);
+  const late=live.generate({...request,image});
+  assert.equal(budget,300);
+  t.mock.timers.tick(59999);
+  assert.equal(signal.aborted,false);
+  t.mock.timers.tick(1);
+  assert.equal(signal.aborted,true);
+  assert.equal((await late).errorClass,'provider_timeout');
+
+  const text=live.generate(request);
+  assert.equal(budget,8192);
+  t.mock.timers.tick(14999);
+  assert.equal(signal.aborted,false);
+  t.mock.timers.tick(1);
+  assert.equal(signal.aborted,true);
+  await assert.rejects(text,{code:'deadline-exceeded'});
+});
+
 const cases=[
   ...[400,401,403,429,500].map(status=>['HTTP '+status,()=>new Response(marker,{status}),
     status===500?'provider_http_5xx':'provider_http_4xx',status]),
@@ -196,7 +238,7 @@ test('callable forwards only bounded failure details and keeps deployment stop e
     constructor(code,message,details){super(message);Object.assign(this,{code,details});}
   }
   const modules={
-    'firebase-functions/v2/https':{onCall:(_,fn)=>fn,HttpsError},
+    'firebase-functions/v2/https':{onCall:(options,fn)=>{assert.equal(options.timeoutSeconds,90);return fn;},HttpsError},
     'firebase-functions/params':{
       defineSecret:()=>({value(){throw Error('unexpected secret access');}}),
       defineBoolean:name=>({value:()=>name==='AI_GATEWAY_KILL_SWITCH'?killed:false})

@@ -3,7 +3,9 @@
 import { app, auth } from './firebase-config.js';
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js';
 
-const gateway = httpsCallable(getFunctions(app, 'us-central1'), 'aiGateway', { timeout: 25000 });
+const functions = getFunctions(app, 'us-central1');
+const gateway = httpsCallable(functions, 'aiGateway', { timeout: 25000 });
+const visionGateway = httpsCallable(functions, 'aiGateway', { timeout: 100000 });
 const topics = new Set(['plan_week', 'follow_up', 'school_outreach', 'regulations']);
 export async function requestDemo(topic) {
   const user = auth.currentUser;
@@ -65,7 +67,7 @@ export async function requestReviewed(action, snapshot) {
 export async function readLeadCard(image,current) {
   const user=auth.currentUser;
   if(!user || user.isAnonymous || !current())throw new Error('Vision unavailable.');
-  const result=await gateway({action:'leadCardVision',image,confirmed:true});
+  const result=await visionGateway({action:'leadCardVision',image,confirmed:true});
   if(auth.currentUser!==user || !current())throw new Error('Vision unavailable.');
   return result.data;
 }
