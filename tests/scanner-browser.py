@@ -14,7 +14,7 @@ class Static(BaseHTTPRequestHandler):
         body=b''
         if path=='test':
             body=b'<meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#183027"></body>'
-        elif path in ['pibase-util.js','service-worker.js','scanner/fields.js','scanner/scan.js','scanner/vision.js','scanner/worker.js',
+        elif path in ['pibase-util.js','service-worker.js','scanner/fields.js','scanner/diagnostics.js','scanner/scan.js','scanner/vision.js','scanner/worker.js',
                       'scanner/ocr-v1/tesseract-core-lstm.js','scanner/ocr-v1/tesseract-core-lstm.wasm','scanner/ocr-v1/eng.traineddata']:
             body=Path(path).read_bytes()
             if path=='service-worker.js':
@@ -43,13 +43,17 @@ with sync_playwright() as pw:
       await navigator.serviceWorker.ready;
       if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.oncontrollerchange=r);
       const scanner=await import('/scanner/scan.js');
+      window.statusLine=document.createElement('div');
+      (await import('/scanner/diagnostics.js')).bindVisionStatus(statusLine);
       window.owner=false;window.writes=[];window.saved=0;window.rows=[];
       window.sends=[];window.enabled=false;
       window.start=()=>scanner.openScanner({
         visionReady:()=>enabled,
         sendVision:async image=>{
           sends.push(image);
-          if(window.rejectVision)throw Error('mock rejection');
+          if(window.rejectVision)throw Object.assign(Error('private'),{details:{
+            errorClass:'provider_http_4xx',httpStatus:400,elapsedBucket:'5-15s',body:'private',finishReason:'private'
+          }});
           return {name:'Casey Example',phone:'208-555-0142',age:'21',email:'casey@example.org',generalArea:'Burley'};
         },authorized:()=>owner,records:()=>rows,
         save:async fields=>{writes.push(fields);if(window.fail)throw Error();await new Promise(r=>setTimeout(r,120));},
@@ -136,6 +140,9 @@ with sync_playwright() as pw:
     page.click('#readVision')
     confirm.click()
     page.wait_for_function("document.querySelector('#visionInfo').textContent.includes('Live Text')")
+    expected_failure='No usable AI result (provider_http_4xx, HTTP 400, 5-15s).'
+    assert page.inner_text('#visionInfo').startswith(expected_failure)
+    assert page.evaluate('statusLine.textContent')==expected_failure
     assert not page.is_disabled('#saveCard') and page.evaluate('sends.length')==1
     page.evaluate('rejectVision=false')
     page.click('#readVision')
@@ -150,6 +157,7 @@ with sync_playwright() as pw:
     confirm.evaluate('(b)=>{b.click();b.click()}')
     preview.wait_for(state='detached')
     assert page.evaluate('sends.length')==2 and page.evaluate('sends[1]')==photo
+    assert page.evaluate('statusLine.hidden && !statusLine.textContent')
     assert page.input_value('[aria-label="Name"]')=='Manual Name'
     assert page.input_value('[aria-label="Phone"]')==expected[1]
     assert 'Verify AI' in page.inner_text('#scanFields')

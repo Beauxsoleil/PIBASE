@@ -15,7 +15,8 @@ const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { defineSecret, defineBoolean } = require('firebase-functions/params');
 const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
-const { handleAction, GatewayError } = require('./lib/gateway');
+const { handleAction, GatewayError, VisionFailure } = require('./lib/gateway');
+const { diagnostic } = require('./lib/lead-card-vision');
 const { createFirestoreStore } = require('./lib/store');
 const { createCompatibleChat } = require('./lib/compatible-chat');
 const { readLiveProfile } = require('./lib/live-profile');
@@ -53,6 +54,8 @@ exports.aiGateway = onCall(
     enforceAppCheck: false,
   },
   async (request) => {
+    const isVision=request.data?.action==='leadCardVision';
+    const started=Date.now();
     try {
       if (AI_GATEWAY_KILL_SWITCH.value()) {
         throw new GatewayError('failed-precondition', 'AI gateway emergency kill switch is on.');
@@ -70,6 +73,12 @@ exports.aiGateway = onCall(
         liveProvider: createCompatibleChat({profile: approvedLiveProfile, readSecret: () => GENAI_MIL_API_KEY.value()}),
       });
     } catch (err) {
+      if(isVision){
+        const code=err instanceof GatewayError?err.code:'internal';
+        const details=err instanceof VisionFailure ? err.details :
+          diagnostic(code==='failed-precondition'?'capability_disabled':'unknown',Date.now()-started);
+        throw new HttpsError(code,'Unable to read the card.',details);
+      }
       if (err instanceof GatewayError) {
         throw new HttpsError(err.code, err.message);
       }

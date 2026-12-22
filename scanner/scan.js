@@ -1,3 +1,4 @@
+import {updateVisionStatus} from './diagnostics.js';
 import {areas,keys,valid,lead,duplicates} from './fields.js';
 
 let active;
@@ -264,7 +265,7 @@ export function openScanner({authorized,records,save,done,visionReady=()=>false,
     refresh();
     const version=generation;
     const allowed=()=>current() && generation===version && image && visionReady() && !saving;
-    const finish=result=>{
+    const finish=(result,details)=>{
       dismissVision=null;
       visionBusy=false;
       if(!current())return;
@@ -280,8 +281,15 @@ export function openScanner({authorized,records,save,done,visionReady=()=>false,
           added++;
         }
       }
-      if(result!==undefined)visionInfo.textContent=added?'Check each AI suggestion against the card.':
-        'No usable AI result. Enter values manually or paste from Live Text.';
+      if(result!==undefined){
+        if(result){
+          updateVisionStatus(null);
+          visionInfo.textContent=added?'Check each AI suggestion against the card.':
+            'No additional valid fields. Enter values manually or paste from Live Text.';
+        }else{
+          visionInfo.textContent=updateVisionStatus(details??{})+' Enter values manually or paste from Live Text.';
+        }
+      }
       refresh();
     };
     try{

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pibase-app-v50';
+const CACHE_NAME = 'pibase-app-v51';
 const scopeUrl = path => new URL(path, self.registration.scope).href;
 
 const APP_SHELL = [
@@ -13,6 +13,7 @@ const APP_SHELL = [
   'firebase-config.js',
   'pibase-util.js',
   'scanner/fields.js',
+  'scanner/diagnostics.js',
   'scanner/scan.js',
   'stripes-for-skills.js',
   'events-ui.js',
@@ -136,7 +137,7 @@ self.addEventListener('fetch', event => {
   if (url.origin !== self.location.origin) return;
 
   // On-demand offline OCR. No variable paths, blob URLs or card content.
-  if (['scanner/fields.js','scanner/scan.js','scanner/worker.js','scanner/ocr-v1/tesseract-core-lstm.js',
+  if (['scanner/fields.js','scanner/diagnostics.js','scanner/scan.js','scanner/worker.js','scanner/ocr-v1/tesseract-core-lstm.js',
        'scanner/ocr-v1/tesseract-core-lstm.wasm','scanner/ocr-v1/eng.traineddata']
        .some(path=>request.url===scopeUrl(path))) {
     event.respondWith(cacheFirst(request));

@@ -7,13 +7,14 @@ const prompt = 'Read the five fields from this card.';
 
 // Accept only the single-scan baseline layout produced by the scanner.
 // Walk bounded marker segments, never search for a frame inside metadata.
-function validImage(url) {
+function validImage(url, buckets={}) {
   if (typeof url !== 'string' || !url.startsWith(prefix) ||
       url.length > prefix.length + 4 * Math.ceil(maxBytes / 3)) return false;
   const encoded = url.slice(prefix.length);
   const b = Buffer.from(encoded,'base64');
   if (b.length < 32 || b.length > maxBytes || b.toString('base64') !== encoded ||
       b.readUInt16BE(0) !== 0xffd8 || b.readUInt16BE(b.length-2) !== 0xffd9) return false;
+  let edge=0;
   let components=0, quant=false, huffman=false;
   for(let i=2; i+4<b.length;) {
     if(b[i++]!==0xff) return false;
@@ -34,6 +35,7 @@ function validImage(url) {
       case 0xc0: {
         if(components || size<11 || b[i+2]!==8) return false;
         const height=b.readUInt16BE(i+3),width=b.readUInt16BE(i+5);
+        edge=Math.max(width,height);
         components=b[i+7];
         if(![1,3].includes(components) || size!==8+3*components ||
            !width || !height || Math.max(width,height)>1600) return false;
@@ -46,6 +48,8 @@ function validImage(url) {
         for(let j=i+size;j<b.length-2;j++){
           if(b[j]===0xff && b[++j]!==0) return false;
         }
+        buckets.imageSizeBucket=b.length<250000?'<250KB':b.length<750000?'250-750KB':'750-1500KB';
+        buckets.dimensionBucket=edge<=640?'1-640px':edge<=1200?'641-1200px':'1201-1600px';
         return true;
       }
       default: return false;
@@ -80,4 +84,42 @@ function parseFields(text){
   return fields;
 }
 
-module.exports={system,prompt,validImage,parseFields};
+const classes=new Set([
+  'provider_http_4xx','provider_http_5xx','provider_timeout','provider_network',
+  'provider_empty_reply','provider_invalid_json','provider_schema_invalid','provider_truncated',
+  'image_invalid','capability_disabled','rate_limited','unknown'
+]);
+
+// Reconstruct a closed diagnostic object. Do not copy error objects, provider
+// strings, or response properties into Firebase error details.
+function diagnostic(kind,elapsed,buckets={},result={}) {
+  const details={
+    errorClass:classes.has(kind)?kind:'unknown',
+    elapsedBucket:elapsed<5000?'<5s':elapsed<15000?'5-15s':elapsed<=30000?'15-30s':'>30s'
+  };
+  const status=result?.httpStatus;
+  if(Number.isInteger(status)&&status>=100&&status<=599)details.httpStatus=status;
+  if(['<250KB','250-750KB','750-1500KB'].includes(buckets.imageSizeBucket))details.imageSizeBucket=buckets.imageSizeBucket;
+  if(['1-640px','641-1200px','1201-1600px'].includes(buckets.dimensionBucket))details.dimensionBucket=buckets.dimensionBucket;
+  if(result?.finishReason!=null)details.finishReason=['stop','length','content_filter'].includes(result.finishReason)
+    ?result.finishReason:'other';
+  return details;
+}
+
+function classify(result){
+  if(result?.errorClass)return {errorClass:classes.has(result.errorClass)?result.errorClass:'unknown'};
+  if(result?.mock!==false)return {errorClass:'unknown'};
+  if(result.truncated||result.finishReason==='length')return {errorClass:'provider_truncated'};
+  const text=result.text;
+  if(text==null || (typeof text==='string'&&!text.trim()))return {errorClass:'provider_empty_reply'};
+  if(typeof text!=='string'||text.length>2048)return {errorClass:'provider_schema_invalid'};
+  const fields=parseFields(text);
+  if(!fields){
+    try { JSON.parse(text); } catch { return {errorClass:'provider_invalid_json'}; }
+    return {errorClass:'provider_schema_invalid'};
+  }
+  if(!Object.values(fields).some(Boolean))return {errorClass:'provider_empty_reply'};
+  return {fields};
+}
+
+module.exports={system,prompt,validImage,parseFields,diagnostic,classify};

@@ -12,11 +12,13 @@
 // always fetched fresh and nothing AI-related is cached on device.
 
 import { app, auth, onAuthStateChanged } from './firebase-config.js';
+import { bindVisionStatus, updateVisionStatus } from './scanner/diagnostics.js';
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js';
 
 const gateway = httpsCallable(getFunctions(app, 'us-central1'), 'aiGateway');
 
 function publishOwner(status) {
+  if(!status)updateVisionStatus(null);
   const capability = status?.capabilities?.boudreaux_ai;
   const ready = status?.live?.enabled === true && status.live.lastTestOk === true &&
     status.live.freeformAvailable === true;
@@ -134,6 +136,10 @@ function render(body, status, message) {
   }
   const vision=status.capabilities?.lead_card_vision;
   if(vision?.implemented){
+    const lastFailure=el('div','helper');
+    lastFailure.setAttribute('role','status');
+    bindVisionStatus(lastFailure);
+    body.append(lastFailure);
     const button=el('button','btn btn-secondary',vision.enabled?'Disable lead card vision':'Enable lead card vision');
     button.type='button';
     button.disabled=!vision.enabled && !(status.live?.enabled && status.live.freeformAvailable && status.live.lastTestOk===true);

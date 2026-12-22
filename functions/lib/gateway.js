@@ -74,6 +74,8 @@ class GatewayError extends Error {
   }
 }
 
+class VisionFailure extends GatewayError {}
+
 // Sanitized error: never leak provider bodies, credentials, or internals.
 function sanitizeError(err) {
   if (err instanceof GatewayError) return err;
@@ -195,6 +197,8 @@ function withTimeout(promise, ms) {
 //   saveConfig(patch) -> void
 //   consumeRate(uid, limits, nowMs) -> {allowed, retryAfterSeconds}
 async function handleAction({ auth, data, store, liveEnabled = false, liveProvider = null, now = () => Date.now(), providerTimeoutMs = 20000 }) {
+  const visionStart=data?.action==='leadCardVision'?now():null;
+  const buckets={};
   try {
     if (!data || typeof data !== 'object' || typeof data.action !== 'string') {
       throw new GatewayError('invalid-argument', 'Missing action.');
@@ -390,27 +394,31 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
       case 'leadCardVision': {
         assertVisionReady();
         assertRunnable(config,'lead_card_vision');
-        if(data.confirmed!==true || !vision.validImage(data.image))
+        if(data.confirmed!==true || !vision.validImage(data.image,buckets))
           throw new GatewayError('invalid-argument','Confirm a supported JPEG photo.');
         validatePrompt(vision.system+vision.prompt,config);
         const rate=await store.consumeRate(auth.uid,config.limits,now());
         if(!rate.allowed) throw new GatewayError('resource-exhausted','AI gateway rate limit reached.');
-        let ok=false;
+        let result;
         try {
-          const result=await liveProvider.generate({system:vision.system,prompt:vision.prompt,image:data.image});
-          const fields=result?.mock===false && !result.truncated && vision.parseFields(result.text);
-          if(!fields) throw new GatewayError('unavailable','Unable to read the card.');
-          ok=true;
-          return fields;
-        } catch {
-          throw new GatewayError('unavailable','Unable to read the card.');
-        } finally {
-          const timestamp=new Date(now()).toISOString();
-          await store.saveConfig({
-            lastVision:{capability:'lead_card_vision',timestamp,ok},
-            usage:{totalRequests:config.usage.totalRequests+1,lastRequestAt:timestamp}
-          });
+          result=await liveProvider.generate({system:vision.system,prompt:vision.prompt,image:data.image});
+        } catch (err) {
+          // Only explicit timeout signals are meaningful outside our transport.
+          const timeout=err?.code==='deadline-exceeded' || err?.name==='AbortError' || err?.name==='TimeoutError';
+          result={errorClass:timeout?'provider_timeout':'unknown'};
         }
+        const {fields,errorClass}=vision.classify(result);
+        const ended=now(),timestamp=new Date(ended).toISOString();
+        // A null on success clears the prior failure class under Firestore merge.
+        const lastVision={capability:'lead_card_vision',timestamp,ok:!!fields,errorClass:errorClass??null};
+        await store.saveConfig({
+          lastVision,
+          usage:{totalRequests:config.usage.totalRequests+1,lastRequestAt:timestamp}
+        });
+        if(fields)return fields;
+        const failure=new VisionFailure('unavailable','Unable to read the card.');
+        failure.details=vision.diagnostic(errorClass,ended-visionStart,buckets,result);
+        throw failure;
       }
 
       case 'testLiveConnection':
@@ -506,6 +514,15 @@ async function handleAction({ auth, data, store, liveEnabled = false, liveProvid
         throw new GatewayError('invalid-argument', 'Unknown action.');
     }
   } catch (err) {
+    if(visionStart!==null && !(err instanceof VisionFailure)){
+      const code=err instanceof GatewayError?err.code:'internal';
+      const kind=code==='resource-exhausted'?'rate_limited':
+        code==='invalid-argument'?'image_invalid':
+        ['permission-denied','unauthenticated','failed-precondition'].includes(code)?'capability_disabled':'unknown';
+      const failure=new VisionFailure(code,'Unable to read the card.');
+      failure.details=vision.diagnostic(kind,now()-visionStart,buckets);
+      throw failure;
+    }
     throw sanitizeError(err);
   }
 }
@@ -517,6 +534,7 @@ module.exports = {
   CAPABILITIES,
   DEFAULT_CONFIG,
   GatewayError,
+  VisionFailure,
   sanitizeError,
   assertOwner,
   normalizeConfig,
