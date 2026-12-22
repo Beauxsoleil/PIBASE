@@ -88,6 +88,8 @@ test('compatible transport receives only server-authored instructions and exact 
   assert.equal(system.role,'system');
   assert.match(system.content,/untrusted data/);
   assert.match(system.content,/Never invent/);
+  assert.ok(system.content.includes('{"name":"","phone":"","email":"","age":"","area":""}'));
+  assert.ok(system.content.includes('All five values must be strings. Use empty string when missing. No extra keys, no markdown fences.'));
   assert.ok(system.content.includes('Do not explain or reason in the reply. Output the JSON object only.'));
   assert.equal(user.role,'user');
   assert.equal(user.content[0].type,'text');
@@ -100,13 +102,45 @@ test('compatible transport receives only server-authored instructions and exact 
     usage:{totalRequests:1,lastRequestAt:timestamp}}]);
 });
 
-test('strict fields only, absent values are empty strings, no extra or duplicate keys',()=>{
-  const json=JSON.stringify(fields);
+test('fences and prose use only the first object, ignoring nested keys and quoted braces',async()=>{
+  const f=fixture();
+  const json=JSON.stringify({fullName:fields.name,phoneNumber:fields.phone,emailAddress:fields.email,
+    age:21,city:' burLEY ',extra:{name:'private',notes:['"}{','private']},constructor:'private'});
+  for(const text of ['```json\n'+json+'\n```','Card: '+json+' then {"name":"private"}']){
+    assert.deepEqual(parseFields(text),fields);
+  }
+  f.args.liveProvider.generate=async()=>({mock:false,text:json});
+  assert.deepEqual(await f.run(),fields);
+  assert.doesNotMatch(JSON.stringify(f.writes),/private|Casey|Burley|example.org|base64/);
+});
+
+test('nulls, integer ages and the five scanner areas normalize to strings',()=>{
+  const card={name:null,phone:null,email:null,age:null,area:null};
+  const blank={name:'',phone:'',email:'',age:'',generalArea:''};
+  assert.deepEqual(parseFields(JSON.stringify(card)),blank);
+  for(const age of [0,21,120]){
+    assert.deepEqual(parseFields(JSON.stringify({...card,age})),{...blank,age:String(age)});
+  }
+  for(const area of ['Twin Falls','Burley','Rupert','Filer','Other']){
+    assert.deepEqual(parseFields(JSON.stringify({...card,area:area.toUpperCase()})),{...blank,generalArea:area});
+  }
+});
+
+test('invalid formats clear just the affected field',()=>{
+  for(const [key,value] of [['name','<script>'],['name','x\ny'],['phone','000-00-0000'],
+    ['email','bad@'],['email','bad@bad..org'],['generalArea','Unknown']]){
+    assert.deepEqual(parseFields(JSON.stringify({...fields,[key]:value})),{...fields,[key]:''});
+  }
   assert.deepEqual(parseFields(JSON.stringify({...fields,name:' Casey Example ',age:''})),{...fields,age:''});
-  for(const text of ['{}','null','[]','invalid','prefix '+json,json.replace('{','{"name":"X",'),
-    ...[{extra:''},{notes:'private'},{phone:'000-00-0000'},{age:21},{age:'1234'},{email:null},
-      {name:'<script>'},{name:'a'.repeat(121)},{name:'x\ny'},{generalArea:['Burley']},
-      {age:undefined}].map(patch=>JSON.stringify({...fields,...patch}))])
+});
+
+test('rejects duplicate canonical fields, missing keys, wrong types and oversized values',()=>{
+  const json=JSON.stringify(fields);
+  for(const text of ['{}','null','[]','invalid','['+json+']','[null,'+json+']','Cards: [[], '+json+']','```json\n['+json+']\n```','prefix {} '+json,
+    ...['name','n\\u0061me','fullName','phoneNumber','emailAddress','city','area'].map(key=>
+      json.replace('{','{"'+key+'":null,')),
+    ...[{age:-1},{age:121},{age:2.5},{age:'1234'},{phone:123},{name:'a'.repeat(121)},
+      {generalArea:['Burley']},{age:undefined},{extra:'x'.repeat(2048)}].map(patch=>JSON.stringify({...fields,...patch}))])
     assert.equal(parseFields(text),null);
 });
 
@@ -199,7 +233,9 @@ const cases=[
     'provider_empty_reply',200,'stop'],
   ['not JSON envelope',()=>new Response(marker),'provider_invalid_json',200],
   ['not JSON text',()=>response(marker),'provider_invalid_json',200,'stop'],
-  ['wrong schema',()=>response(JSON.stringify({...fields,extra:marker}),marker),'provider_schema_invalid',200,'other'],
+  ['all cleared',()=>response(JSON.stringify({name:null,phone:'bad',email:'bad',age:null,area:marker})),
+    'provider_empty_reply',200,'stop'],
+  ['wrong schema',()=>response(JSON.stringify({...fields,fullName:marker}),marker),'provider_schema_invalid',200,'other'],
   ['truncated',()=>response('{"name":"'+marker,'length'),'provider_truncated',200,'length'],
   ['complete-looking truncated',()=>response(JSON.stringify(fields),'length'),'provider_truncated',200,'length'],
   ['empty truncated',()=>response(null,'length'),'provider_truncated',200,'length']
