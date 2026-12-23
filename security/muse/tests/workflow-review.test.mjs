@@ -16,7 +16,7 @@ before(async()=>{
   assert.equal(base,mirror,'Canonical and mirror must match');
   const fragment=await readFile(new URL('../workflow-review.rules.fragment',import.meta.url),'utf8');
   assert.equal(base.split(marker).length,2,'Fail if insertion point is not unique');
-  env=await initializeTestEnvironment({projectId:'demo-pibase-muse',firestore:{rules:base.replace(marker,fragment+'\n'+marker)}});
+  env=await initializeTestEnvironment({projectId:'demo-pibase-muse',firestore:{rules:base.replace(marker,()=>fragment+'\n'+marker)}});
 });
 after(async()=>{await env?.cleanup()});
 beforeEach(async()=>{
