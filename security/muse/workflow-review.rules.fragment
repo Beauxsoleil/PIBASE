@@ -1,0 +1,137 @@
+    // REVIEW CANDIDATE ONLY. Composed by emulator tests, not deployed.
+    function wfId(x) { return x is string && x.matches('^[A-Za-z0-9_-]{1,120}$'); }
+    function wfDay(x) {
+      return x == null || (x is string && x.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'));
+    }
+    function wfStage(x) { return x in ['New Lead','Initial Appointment','Packet Prep','Processing Authorized','Processing Scheduled','Waiver','Q&E','Enlisted']; }
+    function wfAction(x) { return x in ['appointment_followup','document_receipt','official_update','admin_followup']; }
+    function wfItem(x) { return x in ['not_started','in_progress','complete','not_applicable','needs_review']; }
+    function wfRev(x) { return x is int && x >= 1 && x <= 1000000; }
+    function wfApplicant(id) { return /databases/$(database)/documents/applicants/$(id); }
+    function wfTask(id) { return /databases/$(database)/documents/adminTasks/$(id); }
+    function wfChecklist(id) { return /databases/$(database)/documents/checklistInstances/$(id); }
+    function wfLedger(id) { return /databases/$(database)/documents/workflowOps/$(id); }
+    function wfTimeline(id) { return /databases/$(database)/documents/timelineEvents/$(id); }
+    function wfTaskKind(k) { return k in ['task_add','task_legacy','task_complete','task_reopen','task_cancel','task_reschedule']; }
+    function wfReceiptShape(id,d) {
+      return d.keys().hasAll(['operationId','kind','workflowId','targetId','revision','before','after','dueDay','actionType','templateId','version','itemId','actor','at'])
+        && d.keys().hasOnly(['operationId','kind','workflowId','targetId','revision','before','after','dueDay','actionType','templateId','version','itemId','actor','at'])
+        && wfId(id) && d.operationId == id && wfId(d.workflowId) && wfId(d.targetId)
+        && wfRev(d.revision) && d.actor == request.auth.uid && d.at == request.time;
+    }
+    function wfTaskTransition(d,old) {
+      return (d.kind == 'task_complete' && old.state == 'open' && d.after == 'completed' && d.dueDay == old.dueDay)
+        || (d.kind == 'task_reopen' && old.state == 'completed' && d.after == 'open' && d.dueDay == old.dueDay)
+        || (d.kind == 'task_cancel' && old.state == 'open' && d.after == 'cancelled' && d.dueDay == old.dueDay)
+        || (d.kind == 'task_reschedule' && old.state == 'open' && d.after == 'open' && d.dueDay != old.dueDay);
+    }
+    function wfTaskReceipt(d) {
+      let target = wfTask(d.targetId);
+      let next = getAfter(target).data;
+      return exists(wfApplicant(d.workflowId)) && active(get(wfApplicant(d.workflowId)).data)
+        && active(getAfter(wfApplicant(d.workflowId)).data)
+        && wfAction(d.actionType) && wfDay(d.dueDay)
+        && d.templateId == '' && d.version == 0 && d.itemId == ''
+        && next.workflowId == d.workflowId && next.revision == d.revision && next.operationId == d.operationId
+        && next.actionType == d.actionType && next.state == d.after && next.dueDay == d.dueDay
+        && ((d.kind in ['task_add','task_legacy'] && !exists(target) && d.revision == 1
+          && d.targetId == d.operationId && d.before == '' && d.after == 'open'
+          && (d.kind == 'task_legacy' || !d.operationId.matches('^legacy-.*'))
+          && (d.kind != 'task_legacy' || (d.operationId == 'legacy-' + d.workflowId
+              && nonempty(get(wfApplicant(d.workflowId)).data.get('nextAction','')))))
+          || (exists(target) && d.revision == get(target).data.revision + 1
+            && d.before == get(target).data.state && wfTaskTransition(d,get(target).data)));
+    }
+    function wfChecklistReceipt(d) {
+      let target = wfChecklist(d.targetId);
+      let next = getAfter(target).data;
+      return exists(wfApplicant(d.workflowId)) && active(get(wfApplicant(d.workflowId)).data)
+        && active(getAfter(wfApplicant(d.workflowId)).data)
+        && wfId(d.templateId) && wfId(d.itemId) && d.version is int && d.version >= 1 && d.version <= 999
+        && d.actionType == '' && d.dueDay == null && wfItem(d.after)
+        && next.workflowId == d.workflowId && next.templateId == d.templateId && next.version == d.version
+        && next.itemId == d.itemId && next.revision == d.revision && next.operationId == d.operationId && next.status == d.after
+        && ((!exists(target) && d.revision == 1 && d.before == '')
+          || (exists(target) && d.revision == get(target).data.revision + 1 && d.before == get(target).data.status && d.before != d.after));
+    }
+    function wfApplicantReceipt(d) {
+      let old = get(wfApplicant(d.workflowId)).data;
+      let next = getAfter(wfApplicant(d.workflowId)).data;
+      return d.targetId == d.workflowId && d.revision == 1
+        && d.actionType == '' && d.dueDay == null && d.templateId == '' && d.version == 0 && d.itemId == ''
+        && wfStage(d.before) && wfStage(d.after) && old.statusStage == d.before && next.statusStage == d.after
+        && next.updatedAt == request.time && next.updatedBy == request.auth.uid
+        && ((d.before != d.after && next.stageEnteredAt == request.time)
+          || (d.before == d.after && next.get('stageEnteredAt',null) == old.get('stageEnteredAt',null)))
+        && ((d.kind == 'stage' && active(old) && active(next) && d.before != d.after)
+          || (d.kind == 'archive' && active(old) && !active(next))
+          || (d.kind == 'restore' && !active(old) && active(next)));
+    }
+    function wfReceipt(id,d) {
+      return wfReceiptShape(id,d) && (wfTaskKind(d.kind) ? wfTaskReceipt(d)
+        : d.kind == 'checklist' ? wfChecklistReceipt(d)
+        : d.kind in ['stage','archive','restore'] && wfApplicantReceipt(d));
+    }
+    function wfPaired(id,d) {
+      return !exists(wfLedger(id)) && !exists(wfTimeline(id))
+        && getAfter(wfLedger(id)).data == d && getAfter(wfTimeline(id)).data == d;
+    }
+    function wfEntityReceipt(d,id,isTask) {
+      let receipt = getAfter(wfLedger(d.operationId)).data;
+      return wfId(d.operationId) && !exists(wfLedger(d.operationId))
+        && !exists(wfTimeline(d.operationId))
+        && receipt == getAfter(wfTimeline(d.operationId)).data
+        && receipt.targetId == id && receipt.workflowId == d.workflowId
+        && receipt.revision == d.revision && receipt.at == request.time
+        && receipt.actor == request.auth.uid
+        && (isTask ? (wfTaskKind(receipt.kind) && receipt.after == d.state && receipt.actionType == d.actionType && receipt.dueDay == d.dueDay)
+          : (receipt.kind == 'checklist' && receipt.after == d.status && receipt.templateId == d.templateId && receipt.version == d.version && receipt.itemId == d.itemId));
+    }
+    function wfTaskShape(d) {
+      return d.keys().hasAll(['workflowId','actionType','dueDay','state','revision','operationId','createdAt','updatedAt','updatedBy'])
+        && d.keys().hasOnly(['workflowId','actionType','dueDay','state','revision','operationId','createdAt','updatedAt','updatedBy'])
+        && wfId(d.workflowId) && wfAction(d.actionType) && wfDay(d.dueDay)
+        && d.state in ['open','completed','cancelled'] && wfRev(d.revision)
+        && d.createdAt is timestamp && attributed();
+    }
+    function wfChecklistShape(id,d) {
+      return d.keys().hasAll(['workflowId','templateId','version','itemId','status','revision','operationId','createdAt','updatedAt','updatedBy'])
+        && d.keys().hasOnly(['workflowId','templateId','version','itemId','status','revision','operationId','createdAt','updatedAt','updatedBy'])
+        && wfId(d.workflowId) && d.templateId is string && d.templateId.matches('^[A-Za-z0-9-]{1,80}$')
+        && d.itemId is string && d.itemId.matches('^[A-Za-z0-9-]{1,80}$')
+        && d.version is int && d.version >= 1 && d.version <= 999
+        && id == d.workflowId + '_' + d.templateId + '_' + string(d.version) + '_' + d.itemId
+        && wfItem(d.status) && wfRev(d.revision) && d.createdAt is timestamp && attributed();
+    }
+    match /adminTasks/{id} {
+      allow read: if owner();
+      allow create: if owner() && wfId(id) && wfTaskShape(request.resource.data)
+        && request.resource.data.revision == 1 && request.resource.data.createdAt == request.time
+        && wfEntityReceipt(request.resource.data,id,true);
+      allow update: if owner() && wfTaskShape(request.resource.data)
+        && request.resource.data.revision == resource.data.revision + 1
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['workflowId','actionType','createdAt'])
+        && wfEntityReceipt(request.resource.data,id,true);
+      allow delete: if false;
+    }
+    match /checklistInstances/{id} {
+      allow read: if owner();
+      allow create: if owner() && wfId(id) && wfChecklistShape(id,request.resource.data)
+        && request.resource.data.revision == 1 && request.resource.data.createdAt == request.time
+        && wfEntityReceipt(request.resource.data,id,false);
+      allow update: if owner() && wfChecklistShape(id,request.resource.data)
+        && request.resource.data.revision == resource.data.revision + 1
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['workflowId','templateId','version','itemId','createdAt'])
+        && wfEntityReceipt(request.resource.data,id,false);
+      allow delete: if false;
+    }
+    match /workflowOps/{id} {
+      allow read: if owner();
+      allow create: if owner() && wfReceipt(id,request.resource.data) && wfPaired(id,request.resource.data);
+      allow update, delete: if false;
+    }
+    match /timelineEvents/{id} {
+      allow read: if owner();
+      allow create: if owner() && wfReceipt(id,request.resource.data) && wfPaired(id,request.resource.data);
+      allow update, delete: if false;
+    }
