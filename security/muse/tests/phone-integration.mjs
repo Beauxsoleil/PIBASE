@@ -73,7 +73,7 @@ try {
       connectFirestoreEmulator(db,'127.0.0.1',${Number(fire.split(':')[1])});`);
   assert.ok(config.includes('connectAuthEmulator(auth')&&!config.includes('pi-base-a3a09')&&!config.includes('AIza'));
   files.set('firebase-config.js',config);
-  const page=localize(await file('index.html')).replace('const WORKFLOW_ENABLED=false','const WORKFLOW_ENABLED=true')
+  const page=localize(await file('index.html'))
     .replace(/<script[^>]* src="[^"]+"[^>]*><\/script>/g,'').replace(/<link[^>]+href="https:[^>]+>/g,'');
   assert.ok(page.includes('const WORKFLOW_ENABLED=true'));
   files.set('index.html',page.replace('</body>',`<script type="module" src="/exercise.js"></script></body>`));

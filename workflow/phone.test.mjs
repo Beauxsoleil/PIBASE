@@ -28,9 +28,9 @@ test('revoked session blocks writes before starting a transaction',async()=>{
   const api=transactions({uid:'owner',current:()=>false,runTransaction(){assert.fail()}});
   await assert.rejects(api.saveApplicant({}, {}, 'test'),/Session changed/);
 });
-test('phone modules are shell-only and disabled in the release tree',async()=>{
+test('owner workflow enabled, event reviews disabled, private data excluded from shell',async()=>{
   const source=async path=>readFile(new URL('../'+path,import.meta.url),'utf8');
-  assert.match(await source('index.html'),/const WORKFLOW_ENABLED=false/);
+  assert.match(await source('index.html'),/const WORKFLOW_ENABLED=true/);
   assert.match(await source('events.html'),/const EVENT_REVIEW_ENABLED=false/);
   for(const name of ['phone','queue','transactions','event-review']){
     assert.doesNotMatch(await source('workflow/'+name+'.mjs'),/localStorage|sessionStorage|indexedDB|aiGateway|Boudreaux|innerHTML/);

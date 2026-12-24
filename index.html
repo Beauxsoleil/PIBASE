@@ -334,7 +334,7 @@
   let applicants=[],currentFolder='active',unsubscribeApplicants=null,unsubscribeMission=null,mirrorDriftChecked=false;
   let batchSfsMode=false,batchSfsSelected=new Set();
   // Requires a separately reviewed rules deployment and release.
-  const WORKFLOW_ENABLED=false;
+  const WORKFLOW_ENABLED=true;
   let workflowReport;
   let workflow=null, workflowSession=0, originalRecord=null, workflowPending=false;
   async function startWorkflow(user){
