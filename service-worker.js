@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pibase-app-v52';
+const CACHE_NAME = 'pibase-app-v53';
 const scopeUrl = path => new URL(path, self.registration.scope).href;
 
 const APP_SHELL = [
@@ -10,6 +10,10 @@ const APP_SHELL = [
   'manifest.webmanifest',
   'kiosk.webmanifest',
   'styles.css',
+  'workflow/event-review.mjs','workflow/phone.mjs',
+  'workflow/diagnostics.mjs','workflow/transactions.mjs',
+  'workflow/queue.mjs',
+  'workflow-storage-review/operations.mjs',
   'firebase-config.js',
   'pibase-util.js',
   'scanner/fields.js',
@@ -135,6 +139,12 @@ self.addEventListener('fetch', event => {
   }
 
   if (url.origin !== self.location.origin) return;
+
+  if (['workflow/event-review.mjs','workflow/phone.mjs','workflow/diagnostics.mjs','workflow/transactions.mjs','workflow/queue.mjs',
+       'workflow-storage-review/operations.mjs'].some(path=>request.url===scopeUrl(path))) {
+    event.respondWith(networkFirst(request));
+    return;
+  }
 
   // On-demand offline OCR. No variable paths, blob URLs or card content.
   if (['scanner/fields.js','scanner/diagnostics.js','scanner/scan.js','scanner/worker.js','scanner/ocr-v1/tesseract-core-lstm.js',

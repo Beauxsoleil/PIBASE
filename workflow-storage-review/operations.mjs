@@ -10,6 +10,7 @@ export function validDay(x) {
   const d = new Date(x+'T12:00:00Z');
   return Number.isFinite(+d) && d.toISOString().slice(0,10) === x;
 }
+const checklistId = x => typeof x === 'string' && /^[A-Za-z0-9_-]{1,240}$/.test(x);
 const pinnedId = x => typeof x === 'string' && /^[A-Za-z0-9-]{1,80}$/.test(x);
 const require = (ok, message) => { if (!ok) throw Error(message); };
 const active = a => a.archived !== true && !a.archiveFolder;
@@ -24,7 +25,7 @@ const extras = {
 };
 export function validateRequest(op) {
   require(op && kinds.includes(op.kind) && keys(op,[...basic,...extras[op.kind]]),'invalid request');
-  require(id(op.opId)&&id(op.workflowId)&&id(op.targetId),'invalid ID');
+  require(id(op.opId)&&id(op.workflowId)&&(op.kind==='checklist'?checklistId:id)(op.targetId),'invalid ID');
   require(Number.isSafeInteger(op.expectedRevision)&&op.expectedRevision>=0&&op.expectedRevision<1000000,'invalid revision');
   if(op.kind.startsWith('task_') && ['task_add','task_legacy'].includes(op.kind)) require(actions.includes(op.actionType)&&validDay(op.dueDay),'invalid task');
   if(op.kind==='task_reschedule') require(validDay(op.dueDay),'invalid date');
