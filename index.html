@@ -110,6 +110,17 @@
   .list-card.batch-selected{outline:2px solid var(--brass);outline-offset:-2px}
   .batch-sfs-check{display:inline-flex;align-items:center;gap:7px;margin:0 0 8px;font-size:.72rem;color:var(--text-muted);font-weight:700}
   .batch-sfs-check input{width:20px;height:20px;margin:0;accent-color:var(--brass)}
+  .workflow { max-width:560px; margin:auto; overflow-wrap:anywhere; }
+  .workflow nav {display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+  .workflow .btn,.workflow summary {min-height:44px;white-space:normal;font-size:.84rem;padding:9px;flex:1 1 auto}
+  .workflow nav .btn {width:auto;margin:0;min-width:0;padding:8px 6px}
+  .workflow article .btn {width:auto;max-width:calc(100% - 8px)}
+  .workflow > button {width:100%;margin:4px 0;text-align:left}
+  .workflow article,.workflow details {background:var(--surface);border:1px solid var(--line-bright);border-radius:8px;padding:12px;margin:10px 0}
+  .workflow article .btn {margin:4px}
+  .workflow :is(select,input) {min-height:44px;max-width:100%}
+  #listScreen.workflow-open > :not(header):not(#workflowHome) {display:none!important}
+  #detailScreen.workflow-open > :not(#backBtn):not(#stageRail):not(#workflowDetail) {display:none!important}
 </style>
 </head>
 <body>
@@ -125,6 +136,7 @@
 
 <div id="listScreen" class="wrap hidden">
   <header class="top"><h1 id="applicantListTitle">Applicants</h1><button id="signOutBtn">Sign out</button></header>
+  <section class="workflow" id="workflowHome"></section>
   <div class="mission-card mission-accordion">
     <details class="mission-details">
       <summary class="mission-toggle"><span><strong>Recruiting mission</strong><small>Fiscal-year goal and kiosk settings</small></span><span class="mission-chevron">⌄</span></summary>
@@ -182,6 +194,7 @@
 
 <div id="detailScreen" class="wrap hidden">
   <button class="back-link" id="backBtn">‹ Back to list</button><div class="stage-rail" id="stageRail"></div>
+  <section class="workflow" id="workflowDetail"></section>
   <button type="button" class="btn btn-secondary hidden" id="scanLead">Scan Lead Card</button>
   <button type="button" class="btn btn-secondary hidden" id="askRedacted">Ask Boudreaux about this applicant · Redacted</button>
   <button type="button" class="btn btn-secondary hidden" id="askIdentifiable">Ask Boudreaux · Send identifiable fields</button>
@@ -252,7 +265,7 @@
     }}));
   }
   window.addEventListener('pibase:boudreaux-request-data',publishBoudreaux);
-  window.addEventListener('pibase:boudreaux-navigate',e=>{const d=e.detail||{};if(loginScreen.classList.contains('hidden')){if(d.action==='new'){currentFolder='active';openDetail(null);}else if(d.action==='applicant'&&applicants.some(a=>a.id===d.id&&!isArchived(a))){openDetail(d.id);}else if(d.action==='list'){currentFolder='active';showScreen('list');renderList();}else if(d.action==='leads'){document.getElementById('leadsNavBtn').click();}else if(d.action==='mission'||d.action==='ai-settings'){showScreen('list');currentFolder='active';renderList();const target=d.action==='ai-settings'?document.getElementById('aiIntegrationDetails'):document.querySelector('.mission-card');if(target){if(d.action==='ai-settings')target.open=true;target.scrollIntoView({behavior:'smooth'});}}}});
+  window.addEventListener('pibase:boudreaux-navigate',e=>{const d=e.detail||{};if(loginScreen.classList.contains('hidden')){if(['list','mission','ai-settings'].includes(d.action))workflow?.showApplicants();if(d.action==='new'){currentFolder='active';openDetail(null);}else if(d.action==='applicant'&&applicants.some(a=>a.id===d.id&&!isArchived(a))){openDetail(d.id);}else if(d.action==='list'){currentFolder='active';showScreen('list');renderList();}else if(d.action==='leads'){document.getElementById('leadsNavBtn').click();}else if(d.action==='mission'||d.action==='ai-settings'){showScreen('list');currentFolder='active';renderList();const target=d.action==='ai-settings'?document.getElementById('aiIntegrationDetails'):document.querySelector('.mission-card');if(target){if(d.action==='ai-settings')target.open=true;target.scrollIntoView({behavior:'smooth'});}}}});
   document.getElementById('loginBtn').addEventListener('click',async()=>{const email=document.getElementById('loginEmail').value.trim(),pass=document.getElementById('loginPass').value,errEl=document.getElementById('loginError');errEl.textContent='';try{await signInWithEmailAndPassword(auth,email,pass);}catch(e){errEl.textContent='Sign-in failed — check email and password.';}});
   document.getElementById('signOutBtn').addEventListener('click',()=>signOut(auth));
 
@@ -320,7 +333,91 @@
   let applicantsReady=false,savedMission=null;
   let applicants=[],currentFolder='active',unsubscribeApplicants=null,unsubscribeMission=null,mirrorDriftChecked=false;
   let batchSfsMode=false,batchSfsSelected=new Set();
+  // Requires a separately reviewed rules deployment and release.
+  const WORKFLOW_ENABLED=false;
+  let workflowReport;
+  let workflow=null, workflowSession=0, originalRecord=null, workflowPending=false;
+  async function startWorkflow(user){
+    const session=++workflowSession;
+    workflow?.dispose();
+    workflow=null;
+    document.getElementById('workflowHome').replaceChildren();
+    originalRecord=null;
+    workflowPending=false;
+    if(!WORKFLOW_ENABLED||!user||user.isAnonymous)return;
+    const current=()=>auth.currentUser===user&&session===workflowSession;
+    workflowPending=true;
+    const start=Date.now();
+    try {
+      ({report:workflowReport}=await import('./workflow/diagnostics.mjs'));
+      const sdk=await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js');
+      if(!current())return;
+      // Use a server-only read on the owner-only collection. No AI status dependency.
+      await sdk.getDocFromServer(doc(db,'workflowOps','owner-probe'));
+      if(!current())return;
+      const {mount}=await import('./workflow/phone.mjs');
+      if(!current())return;
+      workflow=mount({sdk,db,user,current,records:()=>applicantsReady?applicants:[],open:openDetail,isArchived});
+      workflow.select(originalRecord);
+    }catch(e){
+      if(!current())return;
+      const label=workflowReport?.(e,'load',start)||'network-unavailable';
+      if(e.code!=='permission-denied'){
+        document.getElementById('workflowHome').textContent=label+' · Reload before editing.';
+        return;
+      }
+    }
+    if(current())workflowPending=false;
+  }
+  async function saveExisting(id,patch){
+    if(workflowPending)throw Error('Workflow unavailable');
+    if(!workflow)return updateDoc(doc(db,'applicants',id),patch);
+    if(originalRecord?.id!==id)throw Error('Reopen the record');
+    const form=originalRecord,session=workflowSession;
+    await workflow.save(form,patch);
+    if(session!==workflowSession||form!==originalRecord)throw Error('Record changed');
+    const fresh=await getDoc(doc(db,'applicants',id));
+    if(session!==workflowSession||form!==originalRecord||!fresh.exists())throw Error('Reopen record');
+    {
+      const saved=fresh.data();
+      // Do not silently accept a newer snapshot as the baseline for an older form.
+      for(const [key,value] of Object.entries(patch)){
+        if((value===null||typeof value!=='object')&&saved[key]!==value){
+          originalRecord=null;
+          throw Error('Record changed after save');
+        }
+      }
+      originalRecord={...saved,id};
+      workflow.select(originalRecord);
+    }
+  }
   onAuthStateChanged(auth,user=>{
+    startWorkflow(user);
+    // Invalidate delayed notes, review cards and form updates on identity changes.
+    recordVersion++;
+    unsubscribeNotes?.();
+    unsubscribeNotes=null;
+    unsubscribeLeads?.();
+    unsubscribeLeads=null;
+    leads=[];
+    currentQueue='review';
+    leadsScoped=false;
+    document.getElementById('leadsScopeNote').textContent='';
+    renderLeads();
+    currentId=null;
+    currentStage=STAGES[0];
+    currentFolder='active';
+    currentNotes=[];
+    renderNotes();
+    document.getElementById('stageRail').replaceChildren();
+    detailScreen.querySelectorAll('input,textarea,select').forEach(field=>{
+      if(field.type==='checkbox'||field.type==='radio')field.checked=false;
+      else field.value='';
+    });
+    document.getElementById('saveStatus').textContent='';
+    document.getElementById('loginPass').value='';
+    exitBatchSfsMode(false);
+    mirrorDriftChecked=false;
     releaseScanner();
     scanSuccess.classList.add('hidden');
     if(unsubscribeApplicants)unsubscribeApplicants();if(unsubscribeMission)unsubscribeMission();
@@ -330,7 +427,7 @@
   });
   function subscribeApplicants(){
     const uid=auth.currentUser?.uid,q=query(collection(db,'applicants'),orderBy('updatedAt','desc'));
-    unsubscribeApplicants=onSnapshot(q,snap=>{if(auth.currentUser?.uid!==uid)return;applicants=snap.docs.map(d=>({id:d.id,...d.data()}));applicantsReady=true;renderList();publishBoudreaux();checkMirrorDriftOnce();},()=>{if(auth.currentUser?.uid===uid){applicantsReady=false;releaseScanner();publishBoudreaux();}});
+    unsubscribeApplicants=onSnapshot(q,snap=>{if(auth.currentUser?.uid!==uid)return;applicants=snap.docs.map(d=>({id:d.id,...d.data()}));applicantsReady=true;workflow?.refresh();renderList();publishBoudreaux();checkMirrorDriftOnce();},()=>{if(auth.currentUser?.uid===uid){applicantsReady=false;workflow?.dispose();releaseScanner();publishBoudreaux();}});
   }
   function subscribeMission(){if(unsubscribeMission)unsubscribeMission();const uid=auth.currentUser?.uid;unsubscribeMission=onSnapshot(doc(db,'settings','mission'),snap=>{if(auth.currentUser?.uid!==uid)return;const data=snap.exists()?snap.data():{};savedMission=data;document.getElementById('missionFiscalYear').value=data.fiscalYear||currentFiscalYear();document.getElementById('missionTarget').value=Number.isFinite(Number(data.target))&&Number(data.target)>0?Number(data.target):'';const m=data.monthlyMission||{};document.getElementById('monthlyMissionMonth').value=m.month||localMissionMonth();document.getElementById('monthlyMissionTarget').value=m.target??'';document.getElementById('monthlyMissionConfirmed').value=m.confirmed??'';publishBoudreaux();publishThibideaux(data);},err=>{if(auth.currentUser?.uid!==uid)return;savedMission=null;publishBoudreaux();console.error('Mission settings read failed',err);document.getElementById('missionFiscalYear').value=currentFiscalYear();});}
   document.getElementById('saveMissionBtn').addEventListener('click',async()=>{const status=document.getElementById('missionStatus'),fiscalYear=Math.max(2020,Math.min(2100,Number(document.getElementById('missionFiscalYear').value)||currentFiscalYear())),target=Math.max(0,Math.round(Number(document.getElementById('missionTarget').value)||0));status.textContent='';try{await setDoc(doc(db,'settings','mission'),{fiscalYear,target,updatedAt:serverTimestamp()},{merge:true});status.style.color='';status.textContent='Saved.';publishBoudreaux();setTimeout(()=>status.textContent='',1800);}catch(e){console.error(e);status.style.color='#E08B77';status.textContent='Save failed.';}});
@@ -470,10 +567,13 @@
   }
   function openDetail(id){
     const version=++recordVersion;
+    document.getElementById('saveBtn').disabled=false;
     window.dispatchEvent(new Event('pibase:record-change'));
     currentNotes=[];
     renderNotes();
     currentId=id;
+    originalRecord=id?applicants.find(a=>a.id===id):null;
+    workflow?.select(originalRecord);
     scanLead.classList.toggle('hidden',!!id||!scanOwner());
     updateReviewButtons();
     const a=id?applicants.find(x=>x.id===id):{};currentStage=canonicalStage(a?.statusStage)||STAGES[0];['name','phone','email','generalArea','precedence','priorService','medicalIssueFlag','legalIssueFlag','educationLevel','maritalStatus','waiverType','waiverStatus','nextAction','nextActionDate'].forEach(k=>fieldEl(k).value=a?.[k]||(k==='precedence'?'normal':(k==='medicalIssueFlag'||k==='legalIssueFlag'?'unknown':'')));fieldEl('age').value=a?.age??'';fieldEl('dependents').value=a?.dependents??0;fieldEl('tattoos').value=a?.tattoosBrandsPiercings||'';renderStageRail();toggleWaiverFields();renderArchiveActions(a);document.getElementById('legacySensitiveNotice').classList.toggle('hidden',!hasLegacySensitiveFields(a));document.getElementById('newNoteText').value='';document.getElementById('saveStatus').textContent='';if(unsubscribeNotes)unsubscribeNotes();if(currentId){const nq=query(collection(db,'applicants',currentId,'notes'),orderBy('createdAt','desc'));unsubscribeNotes=onSnapshot(nq,snap=>{
@@ -484,17 +584,41 @@
   function toggleWaiverFields(){const show=currentStage==='Waiver';document.getElementById('waiverSection').classList.toggle('hidden',!show);document.getElementById('waiverFields').classList.toggle('hidden',!show);}
   function renderNotes(){const el=document.getElementById('notesList');if(!currentNotes.length){el.innerHTML='<div class="eyebrow" style="padding:6px 0;">No notes yet</div>';return;}el.innerHTML=currentNotes.map(n=>`<div class="note-item"><div class="note-time">${formatTime(n.createdAt)}</div><div class="note-text">${escapeHtml(n.text)}</div></div>`).join('');}
   function renderArchiveActions(a){const section=document.getElementById('archiveSection'),archived=currentId&&isArchived(a),folder=a?.archiveFolder;section.classList.toggle('hidden',!currentId);if(!currentId)return;const summary=document.getElementById('archiveSummary');summary.textContent=archived?`Archived in ${folder==='enlisted'?'Enlisted':folder==='cowards'?'Cowards':'Previous FY'}${folder==='previousFY'&&a.archivedFiscalYear?` · FY${String(a.archivedFiscalYear).slice(-2)}`:''}${a.archivedAt?` · ${formatTime(a.archivedAt)}`:''}. Notes and history remain attached.`:'Move this applicant out of active lists, kiosk screens, and reminders. Enlisted applicants still count toward the mission total. The complete record remains recoverable.';document.getElementById('markEnlistedBtn').classList.toggle('hidden',folder==='enlisted');document.getElementById('archiveCowardsBtn').classList.toggle('hidden',archived&&folder==='cowards');document.getElementById('archivePreviousFYBtn').classList.toggle('hidden',archived&&folder==='previousFY');document.getElementById('restoreApplicantBtn').classList.toggle('hidden',!archived);}
-  async function archiveCurrentApplicant(folder){const a=applicants.find(x=>x.id===currentId);if(!a)return;const label=folder==='enlisted'?'Enlisted':folder==='cowards'?'Cowards':'Previous FY',verb=isArchived(a)?'Move':'Archive',note=folder==='enlisted'?'They will leave active lists, kiosk screens, and reminders, and will still count toward the mission enlisted total.':'They will not appear on active kiosk or mission screens.';if(!window.confirm(`${verb} ${a.name||'this applicant'} ${isArchived(a)?'to':'in'} ${label}? ${note}`))return;const status=document.getElementById('saveStatus');status.style.color='';status.textContent='Archiving…';try{const archiveFields={archived:true,archiveFolder:folder,archivedAt:a.archivedAt||serverTimestamp(),archivedFiscalYear:folder==='previousFY'?(Number(a.archivedFiscalYear)||currentFiscalYear()):null,previousStage:a.previousStage||a.statusStage||currentStage,...(folder==='enlisted'?{statusStage:'Enlisted'}:{}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser?.uid||''};if(archiveFields.statusStage && a.statusStage!==archiveFields.statusStage)archiveFields.stageEnteredAt=serverTimestamp();
-    await updateDoc(doc(db,'applicants',a.id),archiveFields);requestMirrorSync(a.id,{...a,...archiveFields});currentFolder=folder;currentId=null;showScreen('list');renderList();}catch(e){console.error(e);status.style.color='#E08B77';status.textContent='Archive failed — check connection.';}}
-  async function restoreCurrentApplicant(){const a=applicants.find(x=>x.id===currentId);if(!a)return;if(!window.confirm(`Restore ${a.name||'this applicant'} to Active Applicants?`))return;const status=document.getElementById('saveStatus');status.style.color='';status.textContent='Restoring…';try{const restore={archived:false,archiveFolder:null,archivedAt:null,archivedFiscalYear:null,previousStage:null,restoredAt:serverTimestamp(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser?.uid||''},stage=restoreStageFor(a);if(stage && stage!==a.statusStage){restore.statusStage=stage;restore.stageEnteredAt=serverTimestamp();}
-    await updateDoc(doc(db,'applicants',a.id),restore);requestMirrorSync(a.id,{...a,...restore});currentFolder='active';currentId=null;showScreen('list');renderList();}catch(e){console.error(e);status.style.color='#E08B77';status.textContent='Restore failed — check connection.';}}
+  async function archiveCurrentApplicant(folder){const a=applicants.find(x=>x.id===currentId);if(!a)return;const label=folder==='enlisted'?'Enlisted':folder==='cowards'?'Cowards':'Previous FY',verb=isArchived(a)?'Move':'Archive',note=folder==='enlisted'?'They will leave active lists, kiosk screens, and reminders, and will still count toward the mission enlisted total.':'They will not appear on active kiosk or mission screens.';if(!window.confirm(`${verb} ${a.name||'this applicant'} ${isArchived(a)?'to':'in'} ${label}? ${note}`))return;const status=document.getElementById('saveStatus');status.style.color='';const start=Date.now();status.textContent='Archiving…';try{const archiveFields={archived:true,archiveFolder:folder,archivedAt:a.archivedAt||serverTimestamp(),archivedFiscalYear:folder==='previousFY'?(Number(a.archivedFiscalYear)||currentFiscalYear()):null,previousStage:a.previousStage||a.statusStage||currentStage,...(folder==='enlisted'?{statusStage:'Enlisted'}:{}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser?.uid||''};if(archiveFields.statusStage && a.statusStage!==archiveFields.statusStage)archiveFields.stageEnteredAt=serverTimestamp();
+    await saveExisting(a.id,archiveFields);if(currentId!==a.id)return;requestMirrorSync(a.id,{...a,...archiveFields});currentFolder=folder;currentId=null;showScreen('list');renderList();}catch(e){if(!WORKFLOW_ENABLED)console.error(e);status.style.color='#E08B77';status.textContent=WORKFLOW_ENABLED?workflowReport?.(e,'archive',start)||'unknown':'Archive failed — check connection.';}}
+  async function restoreCurrentApplicant(){const a=applicants.find(x=>x.id===currentId);if(!a)return;if(!window.confirm(`Restore ${a.name||'this applicant'} to Active Applicants?`))return;const status=document.getElementById('saveStatus');status.style.color='';const start=Date.now();status.textContent='Restoring…';try{const restore={archived:false,archiveFolder:null,archivedAt:null,archivedFiscalYear:null,previousStage:null,restoredAt:serverTimestamp(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser?.uid||''},stage=restoreStageFor(a);if(stage && stage!==a.statusStage){restore.statusStage=stage;restore.stageEnteredAt=serverTimestamp();}
+    await saveExisting(a.id,restore);if(currentId!==a.id)return;requestMirrorSync(a.id,{...a,...restore});currentFolder='active';currentId=null;showScreen('list');renderList();}catch(e){if(!WORKFLOW_ENABLED)console.error(e);status.style.color='#E08B77';status.textContent=WORKFLOW_ENABLED?workflowReport?.(e,'restore',start)||'unknown':'Restore failed — check connection.';}}
   document.getElementById('clearNextActionBtn').addEventListener('click',()=>{fieldEl('nextAction').value='';fieldEl('nextActionDate').value='';});
   document.getElementById('markEnlistedBtn').addEventListener('click',()=>archiveCurrentApplicant('enlisted'));
   document.getElementById('archiveCowardsBtn').addEventListener('click',()=>archiveCurrentApplicant('cowards'));
   document.getElementById('archivePreviousFYBtn').addEventListener('click',()=>archiveCurrentApplicant('previousFY'));
   document.getElementById('restoreApplicantBtn').addEventListener('click',restoreCurrentApplicant);
-  document.getElementById('saveBtn').addEventListener('click',async()=>{const statusEl=document.getElementById('saveStatus');const payload={name:fieldEl('name').value.trim(),phone:fieldEl('phone').value.trim(),email:fieldEl('email').value.trim(),generalArea:fieldEl('generalArea').value,precedence:fieldEl('precedence').value||'normal',nextAction:fieldEl('nextAction').value.trim(),nextActionDate:fieldEl('nextActionDate').value||'',age:fieldEl('age').value?Number(fieldEl('age').value):null,priorService:fieldEl('priorService').value.trim(),medicalIssueFlag:fieldEl('medicalIssueFlag').value,legalIssueFlag:fieldEl('legalIssueFlag').value,educationLevel:fieldEl('educationLevel').value,maritalStatus:fieldEl('maritalStatus').value,dependents:fieldEl('dependents').value?Number(fieldEl('dependents').value):0,tattoosBrandsPiercings:fieldEl('tattoos').value.trim(),statusStage:currentStage,waiverType:currentStage==='Waiver'?fieldEl('waiverType').value:null,waiverStatus:currentStage==='Waiver'?fieldEl('waiverStatus').value:null,flagNeedsReview:false,updatedAt:serverTimestamp(),updatedBy:auth.currentUser?.uid||''};if(!payload.name){statusEl.style.color='#E08B77';statusEl.textContent='Name is required.';fieldEl('name').focus();return;}try{const previous=currentId?applicants.find(a=>a.id===currentId):null;if(!previous || canonicalStage(previous.statusStage)!==payload.statusStage)payload.stageEnteredAt=serverTimestamp();
-    if(payload.statusStage==='Enlisted'){const filing=enlistedFileUpdate(previous);if(filing){Object.assign(payload,filing);if(!payload.archivedAt)payload.archivedAt=serverTimestamp();}}else if(previous){const unfiling=enlistedUnfileUpdate(previous,payload.statusStage);if(unfiling)Object.assign(payload,unfiling);}if(currentId)await updateDoc(doc(db,'applicants',currentId),payload);else{const ref=await createApplicant(payload);currentId=ref.id;scanLead.classList.add('hidden');renderArchiveActions({...payload,id:currentId});}requestMirrorSync(currentId,{...(applicants.find(a=>a.id===currentId)||{}),...payload});statusEl.style.color='';statusEl.textContent='Saved.';if(payload.archiveFolder==='enlisted'){currentFolder='enlisted';renderList();}window.dispatchEvent(new Event('pibase:boudreaux-celebrate'));setTimeout(()=>statusEl.textContent='',2000);}catch(e){statusEl.textContent='Save failed — check connection.';statusEl.style.color='#E08B77';console.error(e);}});
+  document.getElementById('saveBtn').addEventListener('click',async()=>{
+    const saveButton=document.getElementById('saveBtn');
+    if(saveButton.disabled)return;
+    const start=Date.now(),saveVersion=recordVersion, saveSession=workflowSession;
+    const statusEl=document.getElementById('saveStatus');const payload={name:fieldEl('name').value.trim(),phone:fieldEl('phone').value.trim(),email:fieldEl('email').value.trim(),generalArea:fieldEl('generalArea').value,precedence:fieldEl('precedence').value||'normal',nextAction:fieldEl('nextAction').value.trim(),nextActionDate:fieldEl('nextActionDate').value||'',age:fieldEl('age').value?Number(fieldEl('age').value):null,priorService:fieldEl('priorService').value.trim(),medicalIssueFlag:fieldEl('medicalIssueFlag').value,legalIssueFlag:fieldEl('legalIssueFlag').value,educationLevel:fieldEl('educationLevel').value,maritalStatus:fieldEl('maritalStatus').value,dependents:fieldEl('dependents').value?Number(fieldEl('dependents').value):0,tattoosBrandsPiercings:fieldEl('tattoos').value.trim(),statusStage:currentStage,waiverType:currentStage==='Waiver'?fieldEl('waiverType').value:null,waiverStatus:currentStage==='Waiver'?fieldEl('waiverStatus').value:null,flagNeedsReview:false,updatedAt:serverTimestamp(),updatedBy:auth.currentUser?.uid||''};if(!payload.name){statusEl.style.color='#E08B77';statusEl.textContent='Name is required.';fieldEl('name').focus();return;}saveButton.disabled=true;try{const previous=currentId?applicants.find(a=>a.id===currentId):null;if(!previous || canonicalStage(previous.statusStage)!==payload.statusStage)payload.stageEnteredAt=serverTimestamp();
+    if(payload.statusStage==='Enlisted'){const filing=enlistedFileUpdate(previous);if(filing){Object.assign(payload,filing);if(!payload.archivedAt)payload.archivedAt=serverTimestamp();}}else if(previous){const unfiling=enlistedUnfileUpdate(previous,payload.statusStage);if(unfiling)Object.assign(payload,unfiling);}
+    const savedId=currentId;
+    const ref=savedId?null:await createApplicant(payload);
+    if(savedId)await saveExisting(savedId,payload);
+    if(saveSession!==workflowSession||auth.currentUser?.uid!==payload.updatedBy)return;
+    // Mirror a committed save even if the owner has already left the form.
+    const id=savedId||ref.id;
+    requestMirrorSync(id,{...(applicants.find(a=>a.id===id)||{}),...payload});
+    if(saveVersion!==recordVersion||currentId!==savedId||detailScreen.classList.contains('hidden'))return;
+    if(ref){
+      currentId=id;
+      if(workflow){
+        const fresh=await getDoc(ref);
+        if(saveVersion!==recordVersion||currentId!==id)return;
+        originalRecord={...fresh.data(),id};
+        workflow.select(originalRecord);
+      }
+      scanLead.classList.add('hidden');
+      renderArchiveActions({...payload,id});
+    }
+    statusEl.style.color='';statusEl.textContent='Saved.';if(payload.archiveFolder==='enlisted'){currentFolder='enlisted';renderList();}window.dispatchEvent(new Event('pibase:boudreaux-celebrate'));setTimeout(()=>statusEl.textContent='',2000);}catch(e){if(saveVersion!==recordVersion)return;statusEl.textContent=WORKFLOW_ENABLED?(workflowReport?.(e,originalRecord&&originalRecord.statusStage!==payload.statusStage?'stage':'save',start)||'unknown')+' · Reload and review.':'Save failed — check connection.';statusEl.style.color='#E08B77';if(!WORKFLOW_ENABLED)console.error(e);}finally{if(saveVersion===recordVersion)saveButton.disabled=false;}});
   document.getElementById('addNoteBtn').addEventListener('click',async()=>{const textEl=document.getElementById('newNoteText'),text=textEl.value.trim();if(!text)return;if(!currentId){document.getElementById('saveStatus').textContent='Save the applicant first, then add notes.';return;}if(containsSensitiveNotePattern(text)&&!window.confirm('This note looks like it contains sensitive medical or legal detail. Keep diagnoses, medications, and criminal history out of notes — the Yes/No flags exist for that. Add it anyway?'))return;try{const uid=auth.currentUser?.uid||'';await addDoc(collection(db,'applicants',currentId,'notes'),{text,createdAt:serverTimestamp(),updatedAt:serverTimestamp(),updatedBy:uid});await updateDoc(doc(db,'applicants',currentId),{latestNote:text,updatedAt:serverTimestamp(),updatedBy:uid});textEl.value='';}catch(e){console.error(e);}});
 
   // ---- Survey leads review (separate from the 30-day inactivity review) ----
@@ -511,10 +635,13 @@
     attachLeadsQuery(query(collection(db,'surveyLeadImports')));
   }
   function attachLeadsQuery(q){
+    const session=workflowSession;
     unsubscribeLeads=onSnapshot(q,snap=>{
+      if(session!==workflowSession)return;
       leads=snap.docs.map(d=>({id:d.id,...d.data()}));
       renderLeads();
     },async err=>{
+      if(session!==workflowSession)return;
       console.error('Leads read failed',err);
       if(err&&err.code==='permission-denied'&&!leadsScoped){
         // Not an owner: discover this reviewer's recruiter slug and scope the query.
@@ -522,17 +649,20 @@
         try{
           const uid=auth.currentUser.uid;
           const msnap=await getDocs(query(collection(db,'recruiterMappings'),where('uid','==',uid)));
+          if(session!==workflowSession)return;
           if(msnap.empty){leadsDenied('No survey-lead access for this account.');return;}
           const slug=msnap.docs[0].id;
           document.getElementById('leadsScopeNote').textContent=`Showing leads for recruiter: ${slug}`;
           attachLeadsQuery(query(collection(db,'surveyLeadImports'),where('recruiterSlug','==',slug)));
-        }catch(e2){console.error(e2);leadsDenied('Could not load survey leads.');}
+        }catch(e2){if(session!==workflowSession)return;console.error(e2);leadsDenied('Could not load survey leads.');}
       }else leadsDenied('Could not load survey leads.');
     });
   }
   function leadsDenied(msg){if(unsubscribeLeads)unsubscribeLeads();unsubscribeLeads=null;document.getElementById('leadsContainer').innerHTML=`<div class="eyebrow" style="text-align:center;padding:30px 0;">${escapeHtml(msg)}</div>`;}
   async function fetchCandidate(aid){try{const s=await getDoc(doc(db,'applicants',aid));return s.exists()?{id:s.id,...s.data()}:null;}catch(e){console.error(e);return null;}}
+  let leadRender=0;
   async function renderLeads(){
+    const version=++leadRender;
     const counts={review:0,imported:0,failed:0,done:0};
     leads.forEach(l=>counts[leadQueueOf(l.status)]++);
     document.getElementById('reviewCount').textContent=counts.review;
@@ -545,6 +675,7 @@
     if(!docs.length){container.innerHTML='<div class="eyebrow" style="text-align:center;padding:30px 0;">Nothing here.</div>';return;}
     container.innerHTML='<div class="eyebrow" style="text-align:center;padding:30px 0;">Loading…</div>';
     const cards=await Promise.all(docs.map(renderLeadCard));
+    if(version!==leadRender)return;
     container.innerHTML=cards.join('');
     container.querySelectorAll('[data-lead-action]').forEach(btn=>btn.addEventListener('click',()=>leadAction(btn.dataset.leadId,btn.dataset.leadAction,btn.dataset.candidate||null)));
   }
