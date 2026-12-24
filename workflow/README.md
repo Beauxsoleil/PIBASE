@@ -1,6 +1,6 @@
 # Owner phone workflow
 
-The owner workflow is enabled. Event reviews remain disabled. The server-side access check still gates workflow access.
+The owner workflow and private event reviews are enabled. The server-side access check still gates workflow access.
 
 ## How to review
 
@@ -12,14 +12,14 @@ Run the existing shared-rules GitHub check on this branch. Its demo-pibase-muse 
 - Today joins in-memory task snapshots to the authorized applicant list, including a single generic legacy reminder if no deterministic conversion exists. Follow-up dates use local calendar days. Archived and Enlisted records are excluded. Weekly review is a rolling seven-day task view. The existing record-based Boudreaux payload remains independent.
 - Manual stage, archive and restore writes for an existing owner-edited record use the form's original snapshot and a Firestore transaction. The transaction checks for stale edits, changes stageEnteredAt only on a canonical stage change and writes matching structured ledger and event documents. The transaction also sets workflowOps/{recordId}/heads/current to the single operation ID for this change. Two different receipts cannot attest the same transition. This pointer is separate from the immutable operation document. Existing parent forms and mirror helpers stay separate. New applicant creation, other writers and off-app changes have no guaranteed timeline. No history is invented.
 - Checklist instances are pinned. No template is authorized in this build. Unverified references show review due. No live retrieval, bulk import or AI mode. Before activation require a reviewed, versioned catalogue, freshness enforcement and approved retention. Composed rules enforce calendar validity, including leap years. They require a separately provisioned workflowCatalogue/{templateId}_{version} entry with approved status, matching stage and item, verifiedAt and reviewDueAt timestamps. No client has catalogue publishing rights. No entries have been provisioned outside the emulator.
-- An owner-only path under events/{id}/workflowReviews/aar or eventResults/{existingKey}/workflowReviews/aar keeps bounded review fields off parent results, notes, calendar and kiosk. Activation needs separate approval. Only saved parents can receive reviews. One stable follow-up ID per review protects retries. Edits to an AAR never silently change a task. Task creation needs a separate record selection and confirmation. Its transaction rechecks review revision, task ID, action and due date before creating a new task. No event text goes into the task.
-- No production migration command is provided. Legacy conversion remains dry-run only. Do not treat a submitted receipt as authority to update a different entity. Clear the UI on permission loss or sign-out. No private local persistence is added. Static shell revision v54 caches code only for the new feature.
+- An owner-only path under events/{id}/workflowReviews/aar or eventResults/{existingKey}/workflowReviews/aar keeps bounded review fields off parent results, notes, calendar and kiosk. Only saved parents can receive reviews. One stable follow-up ID per review protects retries. Edits to an AAR never silently change a task. Task creation needs a separate record selection and confirmation. Its transaction rechecks review revision, task ID, action and due date before creating a new task. No event text goes into the task.
+- No production migration command is provided. Legacy conversion remains dry-run only. Do not treat a submitted receipt as authority to update a different entity. Clear the UI on permission loss or sign-out. No private local persistence is added. Static shell revision v55 caches code only for the new feature.
 
 ## Release checkpoints
 
-Verify the live project, role roster, deployed rules, hosting and retention authority separately, without copying applicant data or secrets. This branch preserves both rules files from #68. A separate activation review must exercise auth changes, network loss, concurrent forms, stale snapshots, time zones, event key reuse and physical iPhone, Pi and legacy iPad checks. Keep event reviews off until separate approval. Treat Pages merges as rollouts. Avoid any change to the existing GenAI.mil configuration.
+Verify the live project, role roster, deployed rules, hosting and retention authority separately, without copying applicant data or secrets. This branch preserves both rules files from #68. A separate activation review must exercise auth changes, network loss, concurrent forms, stale snapshots, time zones, event key reuse and physical iPhone, Pi and legacy iPad checks. Verify the first review with a fictional saved event. Treat Pages merges as rollouts. Avoid any change to the existing GenAI.mil configuration.
 
-Rollback by reverting the mobile release with flags off and issuing a fresh cache version. Leave the separately managed rules intact. Keep additive records dormant under retention policy. Never delete or migrate records automatically.
+To roll back reviews alone, set EVENT_REVIEW_ENABLED to false, update its release test and issue a fresh cache version. Leave the separately managed rules intact. Keep additive records dormant under retention policy. Never delete or migrate records automatically.
 
 ## Signed-in regression
 

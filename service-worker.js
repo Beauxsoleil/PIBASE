@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pibase-app-v54';
+const CACHE_NAME = 'pibase-app-v55';
 const scopeUrl = path => new URL(path, self.registration.scope).href;
 
 const APP_SHELL = [

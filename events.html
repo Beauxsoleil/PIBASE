@@ -76,7 +76,7 @@ function render(){
   document.querySelectorAll('.event-card[data-cal-key]').forEach(c=>c.addEventListener('click',()=>openCalendar(c.dataset.calKey)));
 }
 async function loadCalendarFeed(){calendarStatus='loading';render();try{const res=await fetch(`./calendar.ics?v=${Date.now()}`,{cache:'no-store'});if(!res.ok)throw new Error(`HTTP ${res.status}`);calendarEvents=parseICS(await res.text());calendarStatus='ready'}catch(err){console.error('Apple Calendar sync failed',err);calendarStatus='error'}render()}
-const EVENT_REVIEW_ENABLED=false;
+const EVENT_REVIEW_ENABLED=true;
 let reviewGeneration=0;
 async function selectReview(parent,key){
   const generation=++reviewGeneration,root=el('privateReview'),user=auth.currentUser;
