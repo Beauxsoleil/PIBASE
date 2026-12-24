@@ -2,9 +2,9 @@ name: Shared PIBASE access rules
 on:
   push:
     branches: [main]
-    paths: ['security/muse/**', 'firestore.rules', 'firebase.json', '.github/workflows/muse-rules.yml']
+    paths: ['security/muse/**', 'firestore.rules', 'firebase.json', 'index.html', 'events.html', 'workflow/**', '.github/workflows/muse-rules.yml']
   pull_request:
-    paths: ['security/muse/**', 'firestore.rules', 'firebase.json', '.github/workflows/muse-rules.yml']
+    paths: ['security/muse/**', 'firestore.rules', 'firebase.json', 'index.html', 'events.html', 'workflow/**', '.github/workflows/muse-rules.yml']
 permissions:
   contents: read
 jobs:
