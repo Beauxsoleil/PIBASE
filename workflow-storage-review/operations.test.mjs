@@ -35,19 +35,22 @@ test('task targets retain 120 character cap',()=>{
 // Main's shared job launches this suite last, after the canonical Auth child exits.
 // Use that disposable Firestore only, and leave standalone planner runs SDK-free.
 if(process.env.FIRESTORE_EMULATOR_HOST==='127.0.0.1:8080' &&
-   process.env.GCLOUD_PROJECT==='demo-pibase-muse' && process.env.GITHUB_ACTIONS==='true'){
+   process.env.GCLOUD_PROJECT==='demo-pibase-muse'){
   const {execFileSync}=await import('node:child_process');
   const {after}=await import('node:test');
   after(()=>{
+    // An inherited NODE_TEST_CONTEXT (even empty) makes Node skip nested suites.
+    const env={...process.env};
+    delete env.NODE_TEST_CONTEXT;
     const run=(command,...args)=>execFileSync(command,args,{
       cwd:new URL('../security/muse/tests/',import.meta.url),stdio:'inherit',
-      env:{...process.env,NODE_TEST_CONTEXT:''}
+      env
     });
-    run('node','--test','phone-adapter.test.mjs');
-    run('node','--test','../../../workflow/phone.test.mjs');
+    run('node','phone-adapter.test.mjs');
+    run('node','../../../workflow/phone.test.mjs');
     run('node','../../../workflow/browser-smoke.mjs');
     run('node','../../../tests/scanner.test.mjs');
-    run('node','--test','../../../tests/kiosk-launch.test.cjs');
+    run('node','../../../tests/kiosk-launch.test.cjs');
     run('firebase','emulators:exec','--config','auth-only.json','--only','auth',
         '--project','demo-pibase-muse','node phone-integration.mjs');
   });
